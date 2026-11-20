@@ -24,7 +24,8 @@
     "lint": "eslint .",
     "format": "prettier --write .",
     "prebuild": "node scripts/pre-build-check.js",
-    "build:rpm": "electron-builder --linux rpm -p never"
+    "build:rpm": "electron-builder --linux rpm -p never",
+    "collect:release": "node scripts/collect-release.js"
   },
   "dependencies": {
     "chart.js": "^4.5.1",

@@ -10,3 +10,14 @@ config/
 .DS_Store
 Thumbs.db
 .idea/
+
+# 各平台编译产物：忽略体积大的安装包/可执行文件，保留目录结构与说明
+release/**/*.exe
+release/**/*.AppImage
+release/**/*.deb
+release/**/*.rpm
+release/**/*.dmg
+release/**/*.pkg
+release/**/*.zip
+release/**/*.dll
+release/**/SHA256SUMS.txt
