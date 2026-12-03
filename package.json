@@ -194,18 +194,18 @@
     },
     "publish": {
       "provider": "github",
-      "owner": "JinBiLianShao",
+      "owner": "jinbilianshao99",
       "repo": "NetTestTool"
     }
   },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/JinBiLianShao/NetTestTool.git"
+    "url": "git+https://github.com/jinbilianshao99/NetTestTool.git"
   },
   "bugs": {
-    "url": "https://github.com/JinBiLianShao/NetTestTool/issues"
+    "url": "https://github.com/jinbilianshao99/NetTestTool/issues"
   },
-  "homepage": "https://github.com/JinBiLianShao/NetTestTool#readme",
+  "homepage": "https://github.com/jinbilianshao99/NetTestTool#readme",
   "engines": {
     "node": ">=20"
   },

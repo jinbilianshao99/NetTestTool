@@ -21,7 +21,7 @@
 前置要求：Node.js 20+、npm 10+。
 
 ```bash
-git clone https://github.com/JinBiLianShao/NetTestTool.git
+git clone https://github.com/jinbilianshao99/NetTestTool.git
 cd NetTestTool
 npm install
 npm run build:assets   # 从 main.ico 生成 build/ 下的图标资源
