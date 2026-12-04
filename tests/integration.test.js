@@ -183,9 +183,10 @@ describe('随包二进制可用性（平台感知，二进制缺失时显式 ski
 
   // Windows exe 只在有 wine 的 Linux 构建机上验证；CI 的 Windows runner
   // 不需要 wine，靠上面的 GitHub Actions 打包流程覆盖。
-  maybeTest('Windows HRUFT exe 在 wine 下能启动并接受 --fast-start', done => {
-    const wine = spawnSync('which', ['wine'], {encoding: 'utf8'});
-    if (wine.status !== 0) return done(new Error('wine 不可用，跳过 Windows exe 验证'));
+  // wine 不可用（如 CI 的 ubuntu-latest）时整个测试跳过，而不是报失败
+  const wineAvailable = spawnSync('which', ['wine'], {encoding: 'utf8'}).status === 0;
+  const wineTest = wineAvailable ? test : test.skip;
+  wineTest('Windows HRUFT exe 在 wine 下能启动并接受 --fast-start', done => {
     const exe = path.join(root, 'bin', 'windows', 'hruft.exe');
     for (const dll of ['libc++.dll', 'libunwind.dll', 'libwinpthread-1.dll']) {
       if (!fs.existsSync(path.join(root, 'bin', 'windows', dll))) return done(new Error('缺少 ' + dll));
