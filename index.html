@@ -22,11 +22,19 @@
                 <div class="brand-info">
                     <span class="logo-text">NetTestTool Pro</span>
                     <div class="version">
-                        <span id="app-version">v1.6.0</span>
+                        <span id="app-version">v1.7.0</span>
                         <span class="badge badge-hruft">HRUFT</span>
                     </div>
                 </div>
             </div>
+            <button type="button" class="sidebar-search-btn" id="btn-cmd-palette" onclick="CommandPaletteModule.open()" title="快速跳转模块、设备与命令 (Ctrl+K)">
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <circle cx="11" cy="11" r="8"></circle>
+                    <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
+                </svg>
+                <span>快速搜索 / 跳转</span>
+                <kbd>Ctrl+K</kbd>
+            </button>
         </div>
 
         <nav class="nav-menu" aria-label="主导航">
@@ -136,9 +144,19 @@
         </nav>
 
         <div class="sidebar-footer">
-            <div class="status-indicator" id="global-status">
-                <span class="status-dot" id="global-status-dot"></span>
-                <span class="status-text" id="global-status-text">系统就绪</span>
+            <div class="sidebar-footer-row">
+                <div class="status-indicator" id="global-status">
+                    <span class="status-dot" id="global-status-dot"></span>
+                    <span class="status-text" id="global-status-text">系统就绪</span>
+                </div>
+                <button type="button" id="btn-stop-all-tasks" class="btn-stop-all" style="display:none" onclick="UIController.stopAllTasks()" title="紧急停止全部运行中任务">全部停止</button>
+            </div>
+            <div class="sidebar-footer-tools">
+                <button type="button" id="btn-theme-toggle" class="sidebar-tool-btn" onclick="ThemeController.toggle()" title="切换深色/浅色主题">
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="5"></circle><line x1="12" y1="1" x2="12" y2="3"></line><line x1="12" y1="21" x2="12" y2="23"></line></svg>
+                    <span>浅色</span>
+                </button>
+                <span class="sidebar-hint mono">Ctrl+1–8</span>
             </div>
         </div>
     </aside>
@@ -480,6 +498,10 @@
                     <div class="kpi-card">
                         <span class="kpi-label">平均延迟</span>
                         <span class="kpi-value" id="ping-avg">- ms</span>
+                    </div>
+                    <div class="kpi-card">
+                        <span class="kpi-label">P95 延迟</span>
+                        <span class="kpi-value" id="ping-p95">- ms</span>
                     </div>
                     <div class="kpi-card">
                         <span class="kpi-label">最小 / 最大</span>
@@ -1466,7 +1488,10 @@
                     <div class="console-card mt-20">
                         <div class="console-header">
                             <span>响应体预览 (Response Body)</span>
-                            <button type="button" class="btn-icon" onclick="copyConsole('http-res-body')">复制</button>
+                            <div class="console-actions">
+                                <button type="button" id="btn-http-pretty" class="btn-icon" style="display:none" onclick="DiagnosticsModule.toggleHttpBodyFormat()">原始文本</button>
+                                <button type="button" class="btn-icon" onclick="copyConsole('http-res-body')">复制</button>
+                            </div>
                         </div>
                         <div class="console-output" id="http-res-body" style="height:180px"></div>
                     </div>
@@ -1720,6 +1745,21 @@
         </section>
 
     </main>
+</div>
+
+<!-- 全局快速命令面板 (Ctrl+K) -->
+<div id="cmd-palette-overlay" class="cmd-overlay" style="display:none" onclick="if (event.target === this) CommandPaletteModule.close()">
+    <div class="cmd-modal" role="dialog" aria-modal="true" aria-label="快速命令面板">
+        <div class="cmd-input-wrap">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                <circle cx="11" cy="11" r="8"></circle>
+                <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
+            </svg>
+            <input type="text" id="cmd-palette-input" placeholder="输入模块名称、收藏设备、IP 或操作（↑↓ 选择，Enter 执行，Esc 关闭）..." oninput="CommandPaletteModule.filter()" autocomplete="off">
+            <kbd class="cmd-esc">ESC</kbd>
+        </div>
+        <div id="cmd-palette-list" class="cmd-list"></div>
+    </div>
 </div>
 
 <div id="toast-container" aria-live="polite"></div>

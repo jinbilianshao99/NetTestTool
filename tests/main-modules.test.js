@@ -532,6 +532,11 @@ describe('v1.6.0 P1-P3 模块集成测试 (Storage / Socket 调试 / HTTP POST /
     s1.appendTestHistory({ category: '吞吐量', title: 'TCP 压测', passed: true, summary: '940 Mbps' });
     const suite = s1.saveSuite({ name: '产线验收', repeat: 2, steps: [{ type: 'ping', target: '127.0.0.1' }] });
 
+    // 验证内存缓存防外部篡改隔离（返回深拷贝副本）
+    const cached = s1.listDevices();
+    cached[0].name = 'MUTATED_IN_CALLER';
+    expect(s1.listDevices()[0].name).toBe('核心交换机');
+
     // 重新实例化以模拟应用重启
     const s2 = createStorageModule({ dataDir: tmpDir });
     expect(s2.listDevices().some(d => d.name === '核心交换机' && d.ip === '192.168.1.2')).toBe(true);

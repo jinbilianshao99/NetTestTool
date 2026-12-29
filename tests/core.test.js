@@ -697,5 +697,34 @@ describe('v1.6.0 P0 修复与 P1-P3 工具纯函数测试', () => {
     expect(html).toContain('&quot;&gt;&lt;img');
     expect(html).toContain('通过 (PASS)');
   });
+
+  test('v1.7.0 computePercentile 准确计算 P50 / P95 / P99 与边界输入', () => {
+    expect(c.computePercentile([], 95)).toBeNull();
+    expect(c.computePercentile([null, NaN], 95)).toBeNull();
+    expect(c.computePercentile([12.5], 95)).toBe(12.5);
+    const samples = Array.from({ length: 100 }, (_, i) => 100 - i); // 乱序 100..1
+    expect(c.computePercentile(samples, 50)).toBe(50);
+    expect(c.computePercentile(samples, 95)).toBe(95);
+    expect(c.computePercentile(samples, 99)).toBe(99);
+  });
+
+  test('v1.7.0 analyzePacketBundle 单次调用完成转码、全套 CRC 与大小端解码', () => {
+    const res = c.analyzePacketBundle({ input: '01 03 00 00 00 02', from: 'hex', to: 'base64', wordSize: 2 });
+    expect(res.ok).toBe(true);
+    expect(res.converted).toEqual({ ok: true, output: 'AQMAAAAC', byteLength: 6 });
+    expect(res.checksums.crc16Modbus).toBe('0x0BC4');
+    expect(res.checksums.crc16ModbusLE).toBe('C4 0B');
+    expect(res.endian.ok).toBe(true);
+    expect(res.endian.swapped).toBe('03 01 00 00 02 00');
+    expect(res.endian.decoded.uint16BE).toBe(0x0103);
+
+    // UTF-8 标准测试向量 "123456789"（9 字节，不满足 2 字节对齐时 endian.ok=false 但其余结果仍完整）
+    const resUtf8 = c.analyzePacketBundle({ input: '123456789', from: 'utf8', to: 'hex', wordSize: 2 });
+    expect(resUtf8.ok).toBe(true);
+    expect(resUtf8.checksums.crc32).toBe('0xCBF43926');
+    expect(resUtf8.endian.ok).toBe(false);
+    expect(resUtf8.endian.decoded.byteLength).toBe(9);
+  });
 });
+
 

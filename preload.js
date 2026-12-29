@@ -133,6 +133,7 @@ contextBridge.exposeInMainWorld('api', {
   convertFormat: (config) => ipcRenderer.invoke('tool:convert-format', config),
   swapEndian: (config) => ipcRenderer.invoke('tool:endian-swap', config),
   computeChecksum: (config) => ipcRenderer.invoke('tool:checksum', config),
+  analyzePacket: (config) => ipcRenderer.invoke('tool:packet-analyze', config),
   generateHtmlReport: (record) => ipcRenderer.invoke('tool:html-report', record),
 
   // ==================== 8. 本地持久化存储 ====================
@@ -157,6 +158,7 @@ contextBridge.exposeInMainWorld('api', {
 
   // ==================== 10. 应用级控制与清理 ====================
   onUpdaterStatus: (cb) => bindSingleListener('updater-status', cb),
+  stopAllTasks: () => ipcRenderer.invoke('app:stop-all'),
   openDevTools: () => ipcRenderer.send('app:devtools'),
 
   removeAllListeners: () => {

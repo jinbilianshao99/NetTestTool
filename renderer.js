@@ -1,6 +1,6 @@
 /**
- * renderer.js - NetTestTool Pro v1.6.0 核心渲染进程逻辑
- * 配套模块位于 renderer-pro.js（收藏设备库、稳定性监控、Socket 调试、报文工具、自动化与报告）
+ * renderer.js - NetTestTool Pro v1.7.0 核心渲染进程逻辑
+ * 配套模块位于 renderer-pro.js（收藏设备库、稳定性监控、Socket 调试、报文工具、自动化与报告、全局命令面板）
  */
 
 // ==================== 1. 全局状态与配置 ====================
@@ -8,6 +8,7 @@ const CONFIG = {
     PING_MAX_POINTS: 50,
     TP_MAX_POINTS: 30,
     MAX_LOG_LINES: 500,
+    NIC_SPARK_POINTS: 24,
     STORAGE_KEY: 'ntt_user_prefs_v1',
     CHART_COLORS: {
         primary: '#22b8cf',
@@ -20,6 +21,7 @@ const CONFIG = {
 };
 
 const StateManager = {
+    theme: 'dark',
     activeTab: 'info',
     infoTableTab: 'arp',
     nicMonitoring: false,
@@ -40,14 +42,31 @@ const StateManager = {
     traceRunning: false,
     autoRunning: false,
     charts: { ping: null, throughput: null },
+    chartDirty: { ping: false, throughput: false },
     pingStats: {
         count: 0, sent: 0, lost: 0, sum: 0,
         min: Infinity, max: 0, last: null,
-        jitterSum: 0, jitterCount: 0
+        jitterSum: 0, jitterCount: 0,
+        rttValues: []
     }
 };
 
 // ==================== 2. 通用工具函数 ====================
+function debounce(fn, wait = 140) {
+    let timer = null;
+    return function (...args) {
+        clearTimeout(timer);
+        timer = setTimeout(() => fn.apply(this, args), wait);
+    };
+}
+
+function calcPercentile(values, percentile) {
+    if (!Array.isArray(values) || !values.length) return null;
+    const sorted = values.slice().sort((a, b) => a - b);
+    const idx = Math.ceil((percentile / 100) * sorted.length) - 1;
+    return sorted[Math.max(0, Math.min(sorted.length - 1, idx))];
+}
+
 function showToast(message, type = 'info', duration = 2800) {
     const container = document.getElementById('toast-container');
     if (!container) return;
@@ -134,6 +153,37 @@ const Prefs = {
     }
 };
 
+const ThemeController = {
+    apply(theme, persist = true) {
+        const next = theme === 'light' ? 'light' : 'dark';
+        StateManager.theme = next;
+        document.documentElement.setAttribute('data-theme', next);
+        const btn = document.getElementById('btn-theme-toggle');
+        if (btn) {
+            btn.title = next === 'light' ? '切换到深色工程主题' : '切换到浅色日间主题';
+            btn.innerHTML = next === 'light'
+                ? '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path></svg><span>深色</span>'
+                : '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="5"></circle><line x1="12" y1="1" x2="12" y2="3"></line><line x1="12" y1="21" x2="12" y2="23"></line><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"></line><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"></line><line x1="1" y1="12" x2="3" y2="12"></line><line x1="21" y1="12" x2="23" y2="12"></line><line x1="4.22" y1="19.78" x2="5.64" y2="18.36"></line><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"></line></svg><span>浅色</span>';
+        }
+        const gridColor = next === 'light' ? 'rgba(15, 23, 42, 0.08)' : 'rgba(255, 255, 255, 0.06)';
+        const tickColor = next === 'light' ? '#475569' : '#7d8590';
+        CONFIG.CHART_COLORS.grid = gridColor;
+        CONFIG.CHART_COLORS.tick = tickColor;
+        Object.values(StateManager.charts).forEach(chart => {
+            if (!chart) return;
+            if (chart.options?.scales?.y) {
+                chart.options.scales.y.grid.color = gridColor;
+                chart.options.scales.y.ticks.color = tickColor;
+            }
+            chart.update('none');
+        });
+        if (persist) Prefs.save({ theme: next });
+    },
+    toggle() {
+        this.apply(StateManager.theme === 'dark' ? 'light' : 'dark', true);
+    }
+};
+
 // ==================== 3. UI 基础控制与日志批量渲染 ====================
 const UIController = {
     logQueues: new Map(),
@@ -148,10 +198,24 @@ const UIController = {
         });
         StateManager.activeTab = tabId;
 
-        if (tabId === 'ping' && StateManager.charts.ping) {
-            requestAnimationFrame(() => StateManager.charts.ping.resize());
+        if (tabId === 'info') {
+            NetworkInfoModule.paintAllNicTraffic();
+        } else if (tabId === 'ping' && StateManager.charts.ping) {
+            requestAnimationFrame(() => {
+                if (StateManager.chartDirty.ping) {
+                    StateManager.chartDirty.ping = false;
+                    StateManager.charts.ping.update('none');
+                }
+                StateManager.charts.ping.resize();
+            });
         } else if (tabId === 'throughput' && StateManager.charts.throughput) {
-            requestAnimationFrame(() => StateManager.charts.throughput.resize());
+            requestAnimationFrame(() => {
+                if (StateManager.chartDirty.throughput) {
+                    StateManager.chartDirty.throughput = false;
+                    StateManager.charts.throughput.update('none');
+                }
+                StateManager.charts.throughput.resize();
+            });
         } else if (tabId === 'automation' && window.TestHistoryModule) {
             window.TestHistoryModule.load();
         }
@@ -188,10 +252,41 @@ const UIController = {
 
         const dot = document.getElementById('global-status-dot');
         const txt = document.getElementById('global-status-text');
+        const stopAllBtn = document.getElementById('btn-stop-all-tasks');
         if (dot) dot.classList.toggle('busy', activeTasks.length > 0);
         if (txt) {
             txt.textContent = activeTasks.length > 0 ? `运行中: ${activeTasks.join(' · ')}` : '系统就绪';
         }
+        if (stopAllBtn) {
+            stopAllBtn.style.display = activeTasks.length > 0 ? 'inline-flex' : 'none';
+        }
+    },
+
+    async stopAllTasks() {
+        try { await window.api?.stopAllTasks?.(); } catch (e) {}
+        if (StateManager.nicMonitoring) {
+            StateManager.nicMonitoring = false;
+            const nicBtn = document.getElementById('btn-nic-monitor');
+            if (nicBtn) { nicBtn.textContent = '开启流量监控'; nicBtn.className = 'btn btn-secondary'; }
+        }
+        if (StateManager.isScanning) {
+            StateManager.isScanning = false;
+            const scanBtn = document.getElementById('btn-scan');
+            if (scanBtn) { scanBtn.textContent = '开始扫描'; scanBtn.className = 'btn btn-success'; }
+        }
+        PingModule.setRunning(false);
+        PingModule.setMultiRunning(false);
+        window.StabilityMonitorModule?.setRunning?.(false);
+        ThroughputModule.setServerRunning(false);
+        ThroughputModule.setClientRunning(false);
+        FileTransferModule.setServerRunning(false);
+        FileTransferModule.setSendingState(false);
+        window.SocketDebugModule?.setRunning?.(false, '未连接');
+        DiagnosticsModule.setPortScanning(false);
+        DiagnosticsModule.setTraceRunning(false);
+        window.AutomationModule?.setRunning?.(false);
+        this.syncGlobalStatus();
+        showToast('已停止全部运行中任务', 'info', 2200);
     },
 
     classifyLogLine(message, explicitType) {
@@ -365,6 +460,8 @@ const NetworkInfoModule = {
     routes: [],
     publicIp: '',
     nicTrafficMap: new Map(),
+    nicHistoryMap: new Map(),
+    nicDomMap: new Map(),
 
     async refreshAll() {
         await Promise.all([
@@ -415,16 +512,57 @@ const NetworkInfoModule = {
         UIController.syncGlobalStatus();
     },
 
+    buildSparkPoints(series, maxVal) {
+        const w = 112;
+        const h = 24;
+        const padY = 2;
+        if (!series || series.length < 2) return `0,${h - padY} ${w},${h - padY}`;
+        const peak = Math.max(1024, maxVal || 1024);
+        const step = w / Math.max(1, series.length - 1);
+        return series.map((v, i) => {
+            const x = (i * step).toFixed(1);
+            const ratio = Math.min(1, Math.max(0, (Number(v) || 0) / peak));
+            const y = (h - padY - ratio * (h - padY * 2)).toFixed(1);
+            return `${x},${y}`;
+        }).join(' ');
+    },
+
+    paintNicCard(name) {
+        const refs = this.nicDomMap.get(name);
+        const item = this.nicTrafficMap.get(name);
+        if (!refs || !item) return;
+        refs.rxRate.textContent = `↓ ${formatRateBps(item.rxBps)}`;
+        refs.rxTot.textContent = `总 ${formatBytes(item.rxBytes)}`;
+        refs.txRate.textContent = `↑ ${formatRateBps(item.txBps)}`;
+        refs.txTot.textContent = `总 ${formatBytes(item.txBytes)}`;
+        const hist = this.nicHistoryMap.get(name);
+        if (hist && hist.length && refs.rxPoly && refs.txPoly) {
+            let maxVal = 1024;
+            for (const p of hist) {
+                if (p.rx > maxVal) maxVal = p.rx;
+                if (p.tx > maxVal) maxVal = p.tx;
+            }
+            refs.rxPoly.setAttribute('points', this.buildSparkPoints(hist.map(p => p.rx), maxVal));
+            refs.txPoly.setAttribute('points', this.buildSparkPoints(hist.map(p => p.tx), maxVal));
+        }
+    },
+
+    paintAllNicTraffic() {
+        for (const name of this.nicDomMap.keys()) {
+            this.paintNicCard(name);
+        }
+    },
+
     handleNicTraffic(snap) {
         if (!snap || !Array.isArray(snap.interfaces)) return;
         snap.interfaces.forEach(item => {
             this.nicTrafficMap.set(item.name, item);
-            const box = document.querySelector(`[data-nic-traffic="${CSS.escape(item.name)}"]`);
-            if (box) {
-                box.innerHTML = `
-                    <div><span class="nic-rate-rx">↓ ${escapeHtml(formatRateBps(item.rxBps))}</span><span class="nic-total-sub">累计 ${escapeHtml(formatBytes(item.rxBytes))}</span></div>
-                    <div><span class="nic-rate-tx">↑ ${escapeHtml(formatRateBps(item.txBps))}</span><span class="nic-total-sub">累计 ${escapeHtml(formatBytes(item.txBytes))}</span></div>
-                `;
+            let hist = this.nicHistoryMap.get(item.name);
+            if (!hist) { hist = []; this.nicHistoryMap.set(item.name, hist); }
+            hist.push({ rx: Number(item.rxBps) || 0, tx: Number(item.txBps) || 0 });
+            if (hist.length > CONFIG.NIC_SPARK_POINTS) hist.shift();
+            if (StateManager.activeTab === 'info') {
+                this.paintNicCard(item.name);
             }
         });
     },
@@ -542,6 +680,7 @@ const NetworkInfoModule = {
                 return;
             }
 
+            this.nicDomMap.clear();
             const frag = document.createDocumentFragment();
             ifaces.forEach(iface => {
                 const card = document.createElement('div');
@@ -581,8 +720,20 @@ const NetworkInfoModule = {
                         ${ipv6Row}
                     </div>
                     <div class="nic-traffic-bar" data-nic-traffic="${escapeHtml(iface.name)}">
-                        <div><span class="nic-rate-rx">↓ ${escapeHtml(rxRate)}</span><span class="nic-total-sub">累计 ${escapeHtml(rxTot)}</span></div>
-                        <div><span class="nic-rate-tx">↑ ${escapeHtml(txRate)}</span><span class="nic-total-sub">累计 ${escapeHtml(txTot)}</span></div>
+                        <div class="nic-traffic-metrics">
+                            <div class="nic-traffic-row">
+                                <span class="nic-rate-rx" data-ref="rxRate">↓ ${escapeHtml(rxRate)}</span>
+                                <span class="nic-total-sub" data-ref="rxTot">总 ${escapeHtml(rxTot)}</span>
+                            </div>
+                            <div class="nic-traffic-row">
+                                <span class="nic-rate-tx" data-ref="txRate">↑ ${escapeHtml(txRate)}</span>
+                                <span class="nic-total-sub" data-ref="txTot">总 ${escapeHtml(txTot)}</span>
+                            </div>
+                        </div>
+                        <svg class="nic-sparkline" viewBox="0 0 112 24" preserveAspectRatio="none" aria-hidden="true">
+                            <polyline class="spark-rx" data-ref="rxPoly" points="0,22 112,22"></polyline>
+                            <polyline class="spark-tx" data-ref="txPoly" points="0,22 112,22"></polyline>
+                        </svg>
                     </div>
                     <div class="info-card-actions">
                         <button type="button" class="btn-sm" data-act="copy-ip">复制 IP</button>
@@ -590,12 +741,21 @@ const NetworkInfoModule = {
                         <button type="button" class="btn-sm btn-sm-primary" data-act="scan">扫描此网段</button>
                     </div>
                 `;
+                this.nicDomMap.set(iface.name, {
+                    rxRate: card.querySelector('[data-ref="rxRate"]'),
+                    rxTot: card.querySelector('[data-ref="rxTot"]'),
+                    txRate: card.querySelector('[data-ref="txRate"]'),
+                    txTot: card.querySelector('[data-ref="txTot"]'),
+                    rxPoly: card.querySelector('[data-ref="rxPoly"]'),
+                    txPoly: card.querySelector('[data-ref="txPoly"]')
+                });
                 card.querySelector('[data-act="copy-ip"]').addEventListener('click', () => copyText(iface.ip, 'IP'));
                 card.querySelector('[data-act="copy-mac"]').addEventListener('click', () => copyText(iface.mac, 'MAC'));
                 card.querySelector('[data-act="scan"]').addEventListener('click', () => QuickJump.toScan(iface.ip));
                 frag.appendChild(card);
             });
             listContainer.appendChild(frag);
+            this.paintAllNicTraffic();
             this.updateScanSelectors(ifaces);
             this.populateBindSelectors(ifaces);
             this.renderIfaceSummary();
@@ -842,10 +1002,12 @@ const PingModule = {
 
     resetStats() {
         this.samples = [];
+        this.pingRenderScheduled = false;
         StateManager.pingStats = {
             count: 0, sent: 0, lost: 0, sum: 0,
             min: Infinity, max: 0, last: null,
-            jitterSum: 0, jitterCount: 0
+            jitterSum: 0, jitterCount: 0,
+            rttValues: []
         };
         const chart = StateManager.charts.ping;
         if (chart) {
@@ -853,6 +1015,7 @@ const PingModule = {
             chart.data.datasets[0].data.length = 0;
             chart.update('none');
         }
+        StateManager.chartDirty.ping = false;
         this.renderStats();
     },
 
@@ -867,14 +1030,18 @@ const PingModule = {
         if (s.count > 0) {
             const avg = s.sum / s.count;
             const lastCls = s.last < 50 ? 'good' : s.last < 150 ? 'warn' : 'bad';
+            const p95 = calcPercentile(s.rttValues, 95);
+            const p95Cls = p95 !== null ? (p95 < 60 ? 'good' : p95 < 180 ? 'warn' : 'bad') : '';
             setEl('ping-last', `${s.last.toFixed(1)} ms`, lastCls);
             setEl('ping-avg', `${avg.toFixed(1)} ms`, '');
+            setEl('ping-p95', p95 !== null ? `${p95.toFixed(1)} ms` : '- ms', p95Cls);
             setEl('ping-minmax', `${s.min.toFixed(1)} / ${s.max.toFixed(1)}`, '');
             const jitter = s.jitterCount > 0 ? (s.jitterSum / s.jitterCount) : 0;
             setEl('ping-jitter', `${jitter.toFixed(1)} ms`, jitter > 30 ? 'warn' : '');
         } else {
             setEl('ping-last', '- ms', '');
             setEl('ping-avg', '- ms', '');
+            setEl('ping-p95', '- ms', '');
             setEl('ping-minmax', '- / -', '');
             setEl('ping-jitter', '- ms', '');
         }
@@ -929,6 +1096,23 @@ const PingModule = {
         if (text) UIController.log('ping-output', text);
     },
 
+    schedulePingPaint() {
+        if (this.pingRenderScheduled) return;
+        this.pingRenderScheduled = true;
+        requestAnimationFrame(() => {
+            this.pingRenderScheduled = false;
+            this.renderStats();
+            const chart = StateManager.charts.ping;
+            if (!chart) return;
+            if (StateManager.activeTab === 'ping' && StateManager.pingMode === 'single') {
+                StateManager.chartDirty.ping = false;
+                chart.update('none');
+            } else {
+                StateManager.chartDirty.ping = true;
+            }
+        });
+    },
+
     handleSample(sample) {
         if (!sample) return;
         const stats = StateManager.pingStats;
@@ -952,6 +1136,8 @@ const PingModule = {
                 stats.jitterCount += 1;
             }
             stats.last = ms;
+            stats.rttValues.push(ms);
+            if (stats.rttValues.length > 500) stats.rttValues.shift();
             this.samples.push({ seq: stats.sent, time: sample.timestamp, status: 'OK', rttMs: ms });
             if (chart) {
                 chart.data.labels.push(label);
@@ -967,14 +1153,11 @@ const PingModule = {
             }
         }
         if (this.samples.length > 1000) this.samples.shift();
-        if (chart) {
-            if (chart.data.labels.length > CONFIG.PING_MAX_POINTS) {
-                chart.data.labels.shift();
-                chart.data.datasets[0].data.shift();
-            }
-            chart.update('none');
+        if (chart && chart.data.labels.length > CONFIG.PING_MAX_POINTS) {
+            chart.data.labels.shift();
+            chart.data.datasets[0].data.shift();
         }
-        this.renderStats();
+        this.schedulePingPaint();
     },
 
     async saveToHistory() {
@@ -982,15 +1165,17 @@ const PingModule = {
         if (!s.sent) { showToast('暂无 Ping 统计可保存', 'warning'); return; }
         const target = document.getElementById('ping-target')?.value.trim() || 'ping';
         const avg = s.count > 0 ? (s.sum / s.count).toFixed(1) : '-';
+        const p95Val = calcPercentile(s.rttValues, 95);
+        const p95 = p95Val !== null ? p95Val.toFixed(1) : '-';
         const jitter = s.jitterCount > 0 ? (s.jitterSum / s.jitterCount).toFixed(1) : '0.0';
         const lossPct = ((s.lost / s.sent) * 100).toFixed(1);
         await window.api.saveTestHistory({
             category: 'Ping',
             title: `Ping ${target}`,
             passed: Number(lossPct) < 5 && s.count > 0,
-            summary: `平均 ${avg} ms · 抖动 ${jitter} ms · 丢包 ${lossPct}% (${s.count}/${s.sent})`,
+            summary: `平均 ${avg} ms · P95 ${p95} ms · 抖动 ${jitter} ms · 丢包 ${lossPct}% (${s.count}/${s.sent})`,
             params: { 目标: target, 包大小: document.getElementById('ping-size')?.value || 32, 间隔秒: document.getElementById('ping-interval')?.value || 1 },
-            metrics: { 平均延迟: `${avg} ms`, 最小最大: s.count ? `${s.min.toFixed(1)} / ${s.max.toFixed(1)} ms` : '-', 抖动: `${jitter} ms`, 丢包率: `${lossPct}%` }
+            metrics: { 平均延迟: `${avg} ms`, P95延迟: `${p95} ms`, 最小最大: s.count ? `${s.min.toFixed(1)} / ${s.max.toFixed(1)} ms` : '-', 抖动: `${jitter} ms`, 丢包率: `${lossPct}%` }
         });
         window.TestHistoryModule?.load();
         showToast('已保存到测试历史报告库', 'success');
@@ -1553,7 +1738,12 @@ const ThroughputModule = {
             if (chart.data.labels.length > CONFIG.TP_MAX_POINTS) {
                 chart.data.labels.shift(); chart.data.datasets[0].data.shift();
             }
-            chart.update('none');
+            if (StateManager.activeTab === 'throughput') {
+                StateManager.chartDirty.throughput = false;
+                chart.update('none');
+            } else {
+                StateManager.chartDirty.throughput = true;
+            }
         }
         this.stats.count += 1;
         this.stats.sum += speed;
@@ -2485,23 +2675,67 @@ const DiagnosticsModule = {
             : '<div class="spec-row"><span class="spec-label">响应头</span><span class="spec-value vendor-muted">无响应头</span></div>';
 
         const bodyEl = document.getElementById('http-res-body');
+        this.lastHttpRawBody = res.bodyPreview || '';
+        this.lastHttpTruncated = Boolean(res.bodyTruncated);
+        this.httpPrettyMode = true;
         if (bodyEl) {
-            bodyEl.textContent = res.bodyPreview
-                ? (res.bodyTruncated ? `${res.bodyPreview}\n\n... (已截断，仅展示前 64 KB)` : res.bodyPreview)
-                : '(空响应体)';
+            this.renderHttpBodyText();
         }
     },
 
+    renderHttpBodyText() {
+        const bodyEl = document.getElementById('http-res-body');
+        const fmtBtn = document.getElementById('btn-http-pretty');
+        if (!bodyEl) return;
+        const raw = this.lastHttpRawBody || '';
+        if (!raw) {
+            bodyEl.textContent = '(空响应体)';
+            if (fmtBtn) fmtBtn.style.display = 'none';
+            return;
+        }
+        let formatted = raw;
+        let isJson = false;
+        const trimmed = raw.trim();
+        if ((trimmed.startsWith('{') || trimmed.startsWith('[')) && !this.lastHttpTruncated) {
+            try {
+                const parsed = JSON.parse(trimmed);
+                isJson = true;
+                formatted = this.httpPrettyMode ? JSON.stringify(parsed, null, 2) : raw;
+            } catch (e) {}
+        }
+        if (fmtBtn) {
+            fmtBtn.style.display = isJson ? 'inline-flex' : 'none';
+            fmtBtn.textContent = this.httpPrettyMode ? '原始文本' : '格式化 JSON';
+        }
+        bodyEl.textContent = this.lastHttpTruncated
+            ? `${formatted}\n\n... (已截断，仅展示前 64 KB)`
+            : formatted;
+    },
+
+    toggleHttpBodyFormat() {
+        this.httpPrettyMode = !this.httpPrettyMode;
+        this.renderHttpBodyText();
+    },
+
     // --- E. 子网计算器 & Wake-on-LAN ---
+    subnetSeq: 0,
+    subnetDebounceTimer: null,
+
     useSubnetPreset(cidr) {
         const input = document.getElementById('subnet-input');
         const mask = document.getElementById('subnet-mask');
         if (input) input.value = cidr;
         if (mask) mask.value = '';
-        this.calcSubnet();
+        this.calcSubnetImmediate();
     },
 
-    async calcSubnet() {
+    calcSubnet() {
+        clearTimeout(this.subnetDebounceTimer);
+        this.subnetDebounceTimer = setTimeout(() => this.calcSubnetImmediate(), 140);
+    },
+
+    async calcSubnetImmediate() {
+        const seq = ++this.subnetSeq;
         const input = (document.getElementById('subnet-input')?.value || '').trim();
         const mask = (document.getElementById('subnet-mask')?.value || '').trim();
         const grid = document.getElementById('subnet-result-grid');
@@ -2511,6 +2745,7 @@ const DiagnosticsModule = {
         if (!input) { this.lastSubnet = null; grid.innerHTML = ''; if (splitWrap) splitWrap.style.display = 'none'; return; }
         try {
             const res = await window.api.calcSubnet({ input, mask });
+            if (seq !== this.subnetSeq) return;
             if (!res || !res.ok || !res.data) {
                 this.lastSubnet = null;
                 grid.innerHTML = `<div class="error" style="grid-column:1/-1">${escapeHtml(res?.error || '无效的 IP 或子网掩码')}</div>`;
@@ -2557,6 +2792,7 @@ const DiagnosticsModule = {
                 }
             }
         } catch (e) {
+            if (seq !== this.subnetSeq) return;
             this.lastSubnet = null;
             grid.innerHTML = `<div class="error" style="grid-column:1/-1">计算失败: ${escapeHtml(e.message)}</div>`;
             if (splitWrap) splitWrap.style.display = 'none';
@@ -2596,10 +2832,12 @@ const DiagnosticsModule = {
 
 // ==================== 11. 全局暴露与初始化 ====================
 window.NTT = {
-    showToast, escapeHtml, formatBytes, copyText, csvCell, downloadFile, timestampSlug,
-    Prefs, StateManager, UIController, QuickJump
+    debounce, showToast, escapeHtml, formatBytes, copyText, csvCell, downloadFile, timestampSlug,
+    Prefs, StateManager, ThemeController, UIController, QuickJump, NetworkInfoModule, NetworkScanModule
 };
 
+window.ThemeController = ThemeController;
+window.UIController = UIController;
 window.NetworkInfoModule = NetworkInfoModule;
 window.NetworkScanModule = NetworkScanModule;
 window.PingModule = PingModule;
@@ -2625,6 +2863,7 @@ window.copyIp = (ip) => copyText(ip, 'IP');
 
 document.addEventListener('DOMContentLoaded', () => {
     const saved = Prefs.load();
+    ThemeController.apply(saved.theme || 'dark', false);
     const setVal = (id, val) => { const el = document.getElementById(id); if (el && val) el.value = val; };
     setVal('ping-target', saved.pingTarget);
     setVal('ping-multi-targets', saved.multiPingTargets);
@@ -2673,6 +2912,11 @@ document.addEventListener('DOMContentLoaded', () => {
     const tabOrder = ['info', 'scan', 'ping', 'throughput', 'transfer', 'socket', 'diagnostics', 'automation'];
     document.addEventListener('keydown', (e) => {
         if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey) {
+            if (e.key.toLowerCase() === 'k') {
+                e.preventDefault();
+                window.CommandPaletteModule?.toggle();
+                return;
+            }
             const idx = Number(e.key) - 1;
             if (idx >= 0 && idx < tabOrder.length) {
                 e.preventDefault();

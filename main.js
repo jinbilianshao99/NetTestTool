@@ -169,9 +169,17 @@ function setupIpcHandlers() {
         try { return { ok: true, data: core.computeChecksums(c && c.input, c && c.encoding) }; }
         catch (err) { return { ok: false, error: err.message }; }
     });
+    ipcMain.handle('tool:packet-analyze', (e, c) => {
+        try { return core.analyzePacketBundle(c || {}); }
+        catch (err) { return { ok: false, error: err.message }; }
+    });
     ipcMain.handle('tool:html-report', (e, record) => {
         try { return { ok: true, html: core.generateHtmlReport(record) }; }
         catch (err) { return { ok: false, error: err.message }; }
+    });
+    ipcMain.handle('app:stop-all', () => {
+        cleanupAll();
+        return { ok: true };
     });
 
     // 8. 本地持久化存储（收藏设备 / 传输历史 / 测试历史 / 自动化方案）

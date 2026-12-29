@@ -1,6 +1,6 @@
 {
   "name": "net-test-tool-pro",
-  "version": "1.6.0",
+  "version": "1.7.0",
   "description": "专业桌面网络测试与诊断工作台 - 集成 HRUFT 可靠 UDP 传输、iPerf2 高级压测、Socket 调试与自动化验收",
   "main": "main.js",
   "author": "jinbilianshao <2013182991@qq.com>",

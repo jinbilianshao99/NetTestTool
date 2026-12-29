@@ -596,35 +596,64 @@
             window.api.socketResetStats?.();
         },
 
+        pendingLogs: [],
+        logRafScheduled: false,
+
+        buildLogNode(item, fmt) {
+            const div = document.createElement('div');
+            if (item.type === 'evt') {
+                div.className = 'log-line sock-evt';
+                div.textContent = `[${item.timestamp}] ${item.text}`;
+            } else {
+                div.className = `log-line ${item.type === 'tx' ? 'sock-tx' : 'sock-rx'}`;
+                const body = fmt === 'hex' ? item.hex : fmt === 'ascii' ? item.ascii : item.utf8;
+                const arrow = item.type === 'tx' ? 'TX →' : 'RX ←';
+                div.textContent = `[${item.timestamp}] ${arrow} ${item.peer} (${item.bytes} B): ${body}`;
+            }
+            return div;
+        },
+
         appendLogEntry(entry) {
             this.logs.push(entry);
             if (this.logs.length > 500) this.logs.shift();
-            this.rerenderLog();
+            this.pendingLogs.push(entry);
+            if (!this.logRafScheduled) {
+                this.logRafScheduled = true;
+                requestAnimationFrame(() => this.flushPendingLogs());
+            }
+        },
+
+        flushPendingLogs() {
+            this.logRafScheduled = false;
+            if (!this.pendingLogs.length) return;
+            const out = document.getElementById('sock-log');
+            const batch = this.pendingLogs;
+            this.pendingLogs = [];
+            if (!out) return;
+            const fmt = document.getElementById('sock-view-format')?.value || 'utf8';
+            const nearBottom = out.scrollHeight - out.scrollTop - out.clientHeight < 48;
+            const frag = document.createDocumentFragment();
+            for (const item of batch) {
+                frag.appendChild(this.buildLogNode(item, fmt));
+            }
+            out.appendChild(frag);
+            while (out.childNodes.length > 500) out.removeChild(out.firstChild);
+            if (nearBottom) out.scrollTop = out.scrollHeight;
         },
 
         clearLog() {
             this.logs = [];
+            this.pendingLogs = [];
             this.rerenderLog();
         },
 
         rerenderLog() {
             const out = document.getElementById('sock-log');
             if (!out) return;
+            this.pendingLogs = [];
             const fmt = document.getElementById('sock-view-format')?.value || 'utf8';
             const frag = document.createDocumentFragment();
-            this.logs.forEach(item => {
-                const div = document.createElement('div');
-                if (item.type === 'evt') {
-                    div.className = 'log-line sock-evt';
-                    div.textContent = `[${item.timestamp}] ${item.text}`;
-                } else {
-                    div.className = `log-line ${item.type === 'tx' ? 'sock-tx' : 'sock-rx'}`;
-                    const body = fmt === 'hex' ? item.hex : fmt === 'ascii' ? item.ascii : item.utf8;
-                    const arrow = item.type === 'tx' ? 'TX →' : 'RX ←';
-                    div.textContent = `[${item.timestamp}] ${arrow} ${item.peer} (${item.bytes} B): ${body}`;
-                }
-                frag.appendChild(div);
-            });
+            this.logs.forEach(item => frag.appendChild(this.buildLogNode(item, fmt)));
             out.innerHTML = '';
             out.appendChild(frag);
             out.scrollTop = out.scrollHeight;
@@ -641,12 +670,20 @@
         }
     };
 
-    // ==================== 4. 嵌入式报文辅助工具 (P3) ====================
+    // ==================== 4. 嵌入式报文辅助工具 (P3 · 单次聚合 IPC + 防抖) ====================
     const PacketToolsModule = {
-        async runAll() {
+        runSeq: 0,
+        debounceTimer: null,
+
+        runAll() {
+            clearTimeout(this.debounceTimer);
+            this.debounceTimer = setTimeout(() => this.runImmediate(), 130);
+        },
+
+        async runImmediate() {
             const { escapeHtml, copyText } = getCore();
             const grid = document.getElementById('pkt-result-grid');
-            if (!grid || !window.api?.convertFormat) return;
+            if (!grid || (!window.api?.analyzePacket && !window.api?.convertFormat)) return;
             const input = (document.getElementById('pkt-input')?.value || '').trim();
             const from = document.getElementById('pkt-from')?.value || 'hex';
             const to = document.getElementById('pkt-to')?.value || 'base64';
@@ -656,35 +693,53 @@
                 return;
             }
 
+            const seq = ++this.runSeq;
             try {
-                const conv = await window.api.convertFormat({ input, from, to });
-                if (!conv || !conv.ok) {
-                    grid.innerHTML = `<div class="error" style="grid-column:1/-1">${escapeHtml(conv?.error || '格式解析失败')}</div>`;
-                    return;
+                let conv, crcData, endianRes;
+                if (window.api.analyzePacket) {
+                    const bundle = await window.api.analyzePacket({ input, from, to, wordSize });
+                    if (seq !== this.runSeq) return;
+                    if (!bundle || !bundle.ok) {
+                        grid.innerHTML = `<div class="error" style="grid-column:1/-1">${escapeHtml(bundle?.error || '格式解析失败')}</div>`;
+                        return;
+                    }
+                    conv = bundle.converted;
+                    crcData = bundle.checksums;
+                    endianRes = bundle.endian;
+                } else {
+                    conv = await window.api.convertFormat({ input, from, to });
+                    if (seq !== this.runSeq) return;
+                    if (!conv || !conv.ok) {
+                        grid.innerHTML = `<div class="error" style="grid-column:1/-1">${escapeHtml(conv?.error || '格式解析失败')}</div>`;
+                        return;
+                    }
+                    const hexConv = from === 'hex' ? { ok: true, output: input } : await window.api.convertFormat({ input, from, to: 'hex' });
+                    const hexStr = hexConv && hexConv.ok ? hexConv.output : '';
+                    const [cRes, eRes] = await Promise.all([
+                        window.api.computeChecksum({ input: hexStr, encoding: 'hex' }),
+                        hexStr ? window.api.swapEndian({ input: hexStr, wordSize }) : Promise.resolve({ ok: false })
+                    ]);
+                    if (seq !== this.runSeq) return;
+                    crcData = cRes?.data;
+                    endianRes = eRes;
                 }
-                const hexConv = from === 'hex' ? { ok: true, output: input } : await window.api.convertFormat({ input, from, to: 'hex' });
-                const hexStr = hexConv && hexConv.ok ? hexConv.output : '';
-
-                const [crcRes, endianRes] = await Promise.all([
-                    window.api.computeChecksum({ input: hexStr, encoding: 'hex' }),
-                    hexStr ? window.api.swapEndian({ input: hexStr, wordSize }) : Promise.resolve({ ok: false })
-                ]);
 
                 const cells = [
                     { label: `转换结果 (${to.toUpperCase()})`, value: conv.output || '(空)', accent: true, wide: true },
                     { label: '字节长度', value: `${conv.byteLength} Bytes` }
                 ];
-                if (crcRes && crcRes.ok && crcRes.data) {
-                    const c = crcRes.data;
+                if (crcData) {
                     cells.push(
-                        { label: 'CRC-16/Modbus', value: `${c.crc16Modbus} (LE: ${c.crc16ModbusLE})` },
-                        { label: 'CRC-16/CCITT', value: c.crc16Ccitt },
-                        { label: 'CRC-32', value: c.crc32 },
-                        { label: 'CRC-8 / Sum8 / XOR8', value: `${c.crc8} / ${c.sum8} / ${c.xor8}` }
+                        { label: 'CRC-16/Modbus', value: `${crcData.crc16Modbus} (LE: ${crcData.crc16ModbusLE})` },
+                        { label: 'CRC-16/CCITT', value: crcData.crc16Ccitt },
+                        { label: 'CRC-32', value: crcData.crc32 },
+                        { label: 'CRC-8 / Sum8 / XOR8', value: `${crcData.crc8} / ${crcData.sum8} / ${crcData.xor8}` }
                     );
                 }
-                if (endianRes && endianRes.ok) {
-                    cells.push({ label: `${wordSize * 8}-bit 大小端翻转`, value: endianRes.swapped || '-' });
+                if (endianRes && (endianRes.ok || endianRes.decoded)) {
+                    if (endianRes.ok) {
+                        cells.push({ label: `${wordSize * 8}-bit 大小端翻转`, value: endianRes.swapped || '-' });
+                    }
                     const d = endianRes.decoded || {};
                     if (d.uint16BE !== undefined) {
                         cells.push({ label: 'UInt16 BE / LE', value: `${d.uint16BE} / ${d.uint16LE}` });
@@ -704,6 +759,7 @@
                     el.addEventListener('click', () => copyText(el.dataset.copy, el.querySelector('.spec-label')?.textContent || ''));
                 });
             } catch (e) {
+                if (seq !== this.runSeq) return;
                 grid.innerHTML = `<div class="error" style="grid-column:1/-1">${escapeHtml(e.message)}</div>`;
             }
         }
@@ -1086,12 +1142,176 @@
         }
     };
 
+    // ==================== 7. 全局快速命令面板 (Ctrl+K / Cmd+K) ====================
+    const CommandPaletteModule = {
+        isOpen: false,
+        items: [],
+        activeIndex: 0,
+
+        buildAllItems() {
+            const { UIController, ThemeController, QuickJump, NetworkInfoModule, NetworkScanModule, copyText } = getCore();
+            const list = [
+                { group: '页面导航', title: '网络信息与网卡监控', hint: 'Ctrl+1 · 实时流量 / ARP / 路由 / 端口', keywords: 'info nic arp route port 网卡 路由 监控', run: () => UIController.showTab('info') },
+                { group: '页面导航', title: '网段扫描与设备库', hint: 'Ctrl+2 · 局域网探测与收藏设备', keywords: 'scan lan device subnet 网段 扫描 设备 收藏', run: () => UIController.showTab('scan') },
+                { group: '页面导航', title: 'Ping 延迟与稳定性监控', hint: 'Ctrl+3 · P95 曲线 / 多目标 / 长期可用率', keywords: 'ping latency p95 jitter stability 延迟 监控', run: () => UIController.showTab('ping') },
+                { group: '页面导航', title: '吞吐量测试 (iPerf 2)', hint: 'Ctrl+4 · 多流 / 双向 / 速率阶梯 / TCP vs UDP', keywords: 'iperf throughput speed bandwidth ladder 吞吐 测速 带宽', run: () => UIController.showTab('throughput') },
+                { group: '页面导航', title: '文件传输中心 (HRUFT / TCP)', hint: 'Ctrl+5 · BLAKE3 持续接收 / 原子落盘 / ACK', keywords: 'transfer file hruft tcp send recv 文件 传输', run: () => UIController.showTab('transfer') },
+                { group: '页面导航', title: 'TCP / UDP 调试助手', hint: 'Ctrl+6 · Client / Server / 广播组播 / HEX', keywords: 'socket tcp udp hex debug 调试 助手 报文', run: () => UIController.showTab('socket') },
+                { group: '页面导航', title: '综合网络诊断 (分层排障)', hint: 'Ctrl+7 · 网卡 → 网关 → DNS → ICMP → TCP', keywords: 'diag layered dns port trace 诊断 分层 排障', run: () => { window.DiagnosticsModule?.switchSubTab('layered'); UIController.showTab('diagnostics'); } },
+                { group: '页面导航', title: 'HTTP / HTTPS 接口调试', hint: 'GET/POST/PUT · 耗时瀑布 · TLS 证书', keywords: 'http https api post tls ssl 证书 接口', run: () => { window.DiagnosticsModule?.switchSubTab('http'); UIController.showTab('diagnostics'); } },
+                { group: '页面导航', title: '嵌入式报文辅助 & 子网计算器', hint: 'HEX/Base64 · 大小端 · CRC-16 Modbus · CIDR', keywords: 'crc modbus hex base64 endian subnet cidr wol 报文 子网 校验', run: () => { window.DiagnosticsModule?.switchSubTab('tools'); UIController.showTab('diagnostics'); } },
+                { group: '页面导航', title: '自动化测试与历史报告', hint: 'Ctrl+8 · 多步骤验收方案 · 历史对比 · HTML', keywords: 'auto suite report history csv html 自动化 报告 对比', run: () => UIController.showTab('automation') },
+                { group: '快捷操作', title: '切换深色 / 浅色主题', hint: '立即切换日间工程模式或深色模式', keywords: 'theme dark light 主题 浅色 深色 切换', run: () => ThemeController.toggle() },
+                { group: '快捷操作', title: '开启 / 停止网卡实时流量监控', hint: '实时绘制网卡收发速率曲线', keywords: 'nic monitor traffic 流量 网卡 监控', run: () => { UIController.showTab('info'); NetworkInfoModule.toggleNicMonitor(); } },
+                { group: '快捷操作', title: '刷新全部网络状态与路由表', hint: '重新采集接口、ARP、监听端口与路由', keywords: 'refresh reload 刷新 状态', run: () => { UIController.showTab('info'); NetworkInfoModule.refreshAll(); } },
+                { group: '快捷操作', title: '紧急停止全部运行中任务', hint: '立即中止 Ping、测速、扫描、Socket 与传输', keywords: 'stop all kill cancel 停止 全部 中止', run: () => UIController.stopAllTasks() }
+            ];
+
+            (DeviceLibraryModule.devices || []).slice(0, 12).forEach(d => {
+                list.push({
+                    group: '收藏设备',
+                    title: `Ping ${d.name} (${d.ip})`,
+                    hint: `${d.group || '默认分组'}${d.mac ? ' · ' + d.mac : ''}`,
+                    keywords: `device ping ${d.name} ${d.ip} ${d.mac || ''} ${d.group || ''}`,
+                    run: () => QuickJump.toPing(d.ip)
+                });
+                list.push({
+                    group: '收藏设备',
+                    title: `端口探测 ${d.name} (${d.ip})`,
+                    hint: '跳转到 TCP 端口探测并自动填入地址',
+                    keywords: `device port ${d.name} ${d.ip}`,
+                    run: () => QuickJump.toPortScan(d.ip)
+                });
+            });
+
+            (NetworkScanModule?.devices || []).slice(0, 8).forEach(d => {
+                list.push({
+                    group: '局域网发现',
+                    title: `Ping ${d.ip}${d.hostname ? ' · ' + d.hostname : ''}`,
+                    hint: `${d.vendor || 'Unknown'} · ${d.time || ''}`,
+                    keywords: `lan scan ${d.ip} ${d.hostname || ''} ${d.vendor || ''}`,
+                    run: () => QuickJump.toPing(d.ip)
+                });
+            });
+
+            (NetworkInfoModule?.lastInterfaces || []).forEach(i => {
+                list.push({
+                    group: '本机网卡',
+                    title: `复制 ${i.name} IP (${i.ip})`,
+                    hint: `${i.cidr || i.ip} · MAC ${i.mac || '-'}`,
+                    keywords: `nic copy ip ${i.name} ${i.ip} ${i.mac || ''}`,
+                    run: () => copyText(i.ip, i.name)
+                });
+            });
+
+            return list;
+        },
+
+        open() {
+            const overlay = document.getElementById('cmd-palette-overlay');
+            const input = document.getElementById('cmd-palette-input');
+            if (!overlay || !input) return;
+            this.isOpen = true;
+            this.activeIndex = 0;
+            overlay.style.display = 'flex';
+            input.value = '';
+            this.filter();
+            requestAnimationFrame(() => input.focus());
+        },
+
+        close() {
+            const overlay = document.getElementById('cmd-palette-overlay');
+            if (overlay) overlay.style.display = 'none';
+            this.isOpen = false;
+        },
+
+        toggle() {
+            if (this.isOpen) this.close();
+            else this.open();
+        },
+
+        filter() {
+            const q = (document.getElementById('cmd-palette-input')?.value || '').trim().toLowerCase();
+            const all = this.buildAllItems();
+            this.items = q
+                ? all.filter(it => `${it.title} ${it.hint} ${it.group} ${it.keywords || ''}`.toLowerCase().includes(q))
+                : all;
+            this.activeIndex = 0;
+            this.render();
+        },
+
+        render() {
+            const { escapeHtml } = getCore();
+            const listEl = document.getElementById('cmd-palette-list');
+            if (!listEl) return;
+            if (!this.items.length) {
+                listEl.innerHTML = '<div class="cmd-empty">未找到匹配的模块、设备或命令</div>';
+                return;
+            }
+            const frag = document.createDocumentFragment();
+            this.items.slice(0, 24).forEach((item, idx) => {
+                const row = document.createElement('button');
+                row.type = 'button';
+                row.className = `cmd-item${idx === this.activeIndex ? ' active' : ''}`;
+                row.innerHTML = `
+                    <div class="cmd-item-main">
+                        <span class="cmd-item-title">${escapeHtml(item.title)}</span>
+                        <span class="cmd-item-hint">${escapeHtml(item.hint)}</span>
+                    </div>
+                    <span class="badge badge-neutral">${escapeHtml(item.group)}</span>
+                `;
+                row.addEventListener('mouseenter', () => {
+                    this.activeIndex = idx;
+                    listEl.querySelectorAll('.cmd-item').forEach((el, i) => el.classList.toggle('active', i === idx));
+                });
+                row.addEventListener('click', () => this.execute(idx));
+                frag.appendChild(row);
+            });
+            listEl.innerHTML = '';
+            listEl.appendChild(frag);
+        },
+
+        handleKey(e) {
+            if (!this.isOpen) return;
+            const visibleCount = Math.min(24, this.items.length);
+            if (e.key === 'Escape') {
+                e.preventDefault();
+                this.close();
+            } else if (e.key === 'ArrowDown') {
+                e.preventDefault();
+                if (visibleCount > 0) {
+                    this.activeIndex = (this.activeIndex + 1) % visibleCount;
+                    this.render();
+                    document.querySelector('#cmd-palette-list .cmd-item.active')?.scrollIntoView({ block: 'nearest' });
+                }
+            } else if (e.key === 'ArrowUp') {
+                e.preventDefault();
+                if (visibleCount > 0) {
+                    this.activeIndex = (this.activeIndex - 1 + visibleCount) % visibleCount;
+                    this.render();
+                    document.querySelector('#cmd-palette-list .cmd-item.active')?.scrollIntoView({ block: 'nearest' });
+                }
+            } else if (e.key === 'Enter') {
+                e.preventDefault();
+                this.execute(this.activeIndex);
+            }
+        },
+
+        execute(idx) {
+            const item = this.items[idx];
+            if (!item) return;
+            this.close();
+            try { item.run(); } catch (e) {}
+        }
+    };
+
     window.DeviceLibraryModule = DeviceLibraryModule;
     window.StabilityMonitorModule = StabilityMonitorModule;
     window.SocketDebugModule = SocketDebugModule;
     window.PacketToolsModule = PacketToolsModule;
     window.AutomationModule = AutomationModule;
     window.TestHistoryModule = TestHistoryModule;
+    window.CommandPaletteModule = CommandPaletteModule;
 
     document.addEventListener('DOMContentLoaded', () => {
         const saved = getCore()?.Prefs?.load() || {};
@@ -1102,7 +1322,15 @@
         DeviceLibraryModule.load();
         AutomationModule.loadSuites();
         TestHistoryModule.load();
-        PacketToolsModule.runAll();
+        PacketToolsModule.runImmediate();
+
+        document.getElementById('sock-send-input')?.addEventListener('keydown', (e) => {
+            if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+                e.preventDefault();
+                SocketDebugModule.sendOnce();
+            }
+        });
+        document.getElementById('cmd-palette-input')?.addEventListener('keydown', (e) => CommandPaletteModule.handleKey(e));
 
         window.api?.onStabilityStatus?.(s => StabilityMonitorModule.handleStatus(s));
         window.api?.onStabilityTick?.(t => StabilityMonitorModule.handleTick(t));
