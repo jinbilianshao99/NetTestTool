@@ -61,7 +61,7 @@ npm run build:mac             # 在 macOS 上输出 dmg 与 zip 至 app_file/
 | --- | --- | --- |
 | **Windows x64** | `NetTestToolPro-Setup-1.6.0.exe` (NSIS)、`NetTestToolPro-Portable-1.6.0.exe` | GitHub Actions `windows-latest` |
 | **Linux x64** | `NetTestToolPro-1.6.0.AppImage`、`net-test-tool-pro_1.6.0_amd64.deb` | GitHub Actions `ubuntu-latest` |
-| **macOS (arm64)** | `NetTestToolPro-1.6.0-arm64.dmg`、`NetTestToolPro-1.6.0-arm64.zip` | GitHub Actions `macos-14` |
+| **macOS (Apple Silicon)** | `NetTestToolPro-1.6.0-arm64.dmg`、`NetTestToolPro-1.6.0-arm64.zip` | GitHub Actions `macos-latest` |
 
 推送 `v*` 标签或手动触发 [`.github/workflows/release.yml`](.github/workflows/release.yml) 会自动并发构建 Windows / Linux / macOS 三平台安装包并生成统一的 `SHA256SUMS.txt` 挂载到对应 GitHub Release。
 
