@@ -6,6 +6,11 @@ on:
       tag:
         description: 'Release tag (e.g. v1.6.0)'
         required: true
+      checksums_only:
+        description: 'Only regenerate and upload SHA256SUMS.txt for existing release assets'
+        type: boolean
+        required: false
+        default: false
   push:
     tags: ['v*']
 
@@ -18,7 +23,6 @@ jobs:
     outputs:
       tag: ${{ steps.tag.outputs.tag }}
     steps:
-      - uses: actions/checkout@v4
       - name: Resolve tag & ensure GitHub Release exists
         id: tag
         env:
@@ -30,12 +34,13 @@ jobs:
             TAG="${GITHUB_REF#refs/tags/}"
           fi
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
-          if ! gh release view "$TAG" >/dev/null 2>&1; then
-            gh release create "$TAG" --title "NetTestTool Pro $TAG" --generate-notes
+          if ! gh release view "$TAG" -R "${{ github.repository }}" >/dev/null 2>&1; then
+            gh release create "$TAG" -R "${{ github.repository }}" --title "NetTestTool Pro $TAG" --generate-notes
           fi
 
   linux:
     needs: prepare-release
+    if: ${{ inputs.checksums_only != true }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -71,11 +76,12 @@ jobs:
           shopt -s nullglob
           files=(app_file/*.AppImage app_file/*.deb app_file/latest-linux.yml)
           if [ ${#files[@]} -gt 0 ]; then
-            gh release upload "$TAG" "${files[@]}" --clobber
+            gh release upload "$TAG" "${files[@]}" --clobber -R "${{ github.repository }}"
           fi
 
   windows:
     needs: prepare-release
+    if: ${{ inputs.checksums_only != true }}
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -112,11 +118,12 @@ jobs:
           shopt -s nullglob
           files=(app_file/*.exe app_file/*.blockmap app_file/latest.yml)
           if [ ${#files[@]} -gt 0 ]; then
-            gh release upload "$TAG" "${files[@]}" --clobber
+            gh release upload "$TAG" "${files[@]}" --clobber -R "${{ github.repository }}"
           fi
 
   mac:
     needs: prepare-release
+    if: ${{ inputs.checksums_only != true }}
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
@@ -158,25 +165,22 @@ jobs:
           shopt -s nullglob
           files=(app_file/*.dmg app_file/*.zip app_file/latest-mac.yml)
           if [ ${#files[@]} -gt 0 ]; then
-            gh release upload "$TAG" "${files[@]}" --clobber
+            gh release upload "$TAG" "${files[@]}" --clobber -R "${{ github.repository }}"
           fi
 
   checksums:
     needs: [prepare-release, linux, windows, mac]
+    if: ${{ always() && needs.prepare-release.result == 'success' && (inputs.checksums_only == true || (needs.linux.result == 'success' && needs.windows.result == 'success' && needs.mac.result == 'success')) }}
     runs-on: ubuntu-latest
     steps:
-      - name: Download all platform artifacts
-        uses: actions/download-artifact@v4
-        with:
-          path: dist-all
       - name: Generate and upload SHA256SUMS.txt
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ needs.prepare-release.outputs.tag }}
         run: |
-          mkdir -p flat
-          find dist-all -type f \( -name '*.exe' -o -name '*.AppImage' -o -name '*.deb' -o -name '*.dmg' -o -name '*.zip' \) -exec cp {} flat/ \;
-          cd flat
-          sha256sum * | sort -k2 > SHA256SUMS.txt
+          gh release view "$TAG" -R "${{ github.repository }}" --json assets \
+            --jq '.assets[] | select(.name | test("\\.(exe|AppImage|deb|dmg|zip)$")) | "\(.digest | sub("^sha256:"; ""))  \(.name)"' \
+            | sort -k2 > SHA256SUMS.txt
           cat SHA256SUMS.txt
-          gh release upload "$TAG" SHA256SUMS.txt --clobber
+          test -s SHA256SUMS.txt
+          gh release upload "$TAG" SHA256SUMS.txt --clobber -R "${{ github.repository }}"
