@@ -21,7 +21,7 @@ directories.forEach(dir => {
 
 // 检查HRUFT可执行文件
 const hruftFiles = {
-    windows: 'bin/windows/hruft.exe',
+    win32: 'bin/windows/hruft.exe',
     linux: 'bin/linux/hruft',
     darwin: 'bin/mac/hruft'
 };

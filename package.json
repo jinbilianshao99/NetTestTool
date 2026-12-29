@@ -1,7 +1,7 @@
 {
   "name": "net-test-tool-pro",
-  "version": "1.5.9",
-  "description": "专业网络测试工具 - 集成 HRUFT 可靠 UDP 传输",
+  "version": "1.6.0",
+  "description": "专业桌面网络测试与诊断工作台 - 集成 HRUFT 可靠 UDP 传输、iPerf2 高级压测、Socket 调试与自动化验收",
   "main": "main.js",
   "author": "jinbilianshao <2013182991@qq.com>",
   "license": "MIT",
@@ -116,12 +116,13 @@
       "artifactName": "NetTestToolPro-Setup-${version}.${ext}"
     },
     "portable": {
-      "artifactName": "NetTestToolPro-Portable.exe"
+      "artifactName": "NetTestToolPro-Portable-${version}.${ext}"
     },
     "mac": {
       "icon": "build/icon.icns",
       "category": "public.app-category.developer-tools",
       "darkModeSupport": true,
+      "artifactName": "NetTestToolPro-${version}-${arch}.${ext}",
       "extraResources": [
         {
           "from": "bin/mac",

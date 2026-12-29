@@ -57,8 +57,9 @@ async function main() {
       try {
         const bin = execFileSync('which', [cmd], { encoding: 'utf8' }).trim();
         if (bin) {
-          fs.symlinkSync(bin, outFile);
-          console.log(`✅ 已链接系统 ${cmd}: ${bin} -> ${path.relative(root, outFile)}`);
+          fs.copyFileSync(bin, outFile);
+          fs.chmodSync(outFile, 0o755);
+          console.log(`✅ 已复制系统 ${cmd}: ${bin} -> ${path.relative(root, outFile)}`);
           return;
         }
       } catch (_) {}

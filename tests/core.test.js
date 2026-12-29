@@ -422,3 +422,280 @@ describe('网络诊断与并行流扩展 (端口/DNS/路由追踪/iPerf -P)', ()
     expect(multi.slice(-2)).toEqual(['-P', '4']);
   });
 });
+
+describe('第二轮迭代功能与修复 (SUM / HRUFT recv MSS / 防覆盖 / 子网 / WoL / HTTP / 监听端口)', () => {
+  test('parseIperfLine 正确识别并标记并行流 [SUM] 行', () => {
+    const sum = c.parseIperfLine('[SUM]  0.00-1.00 sec   115 MBytes   964 Mbits/sec');
+    expect(sum.isSum).toBe(true);
+    expect(sum.speed).toBeCloseTo(964);
+    expect(sum.message).toContain('[SUM]');
+
+    const single = c.parseIperfLine('[  3]  0.00-1.00 sec  28.5 MBytes   239 Mbits/sec');
+    expect(single.isSum).toBe(false);
+    expect(single.speed).toBeCloseTo(239);
+  });
+
+  test('hruftRecvArgs 兼容 2 参调用，并支持可选 MSS / Window', () => {
+    expect(c.hruftRecvArgs(5202, '/tmp/out')).toEqual(['recv', '5202', '/tmp/out', '--detailed']);
+    expect(c.hruftRecvArgs(5202, '/tmp/out', { packetSize: 1400, windowSize: 2097152 }))
+      .toEqual(['recv', '5202', '/tmp/out', '--mss', '1400', '--window', '2097152', '--detailed']);
+  });
+
+  test('parseTracerouteLine 忽略 Linux tracepath 本机 PMTU 提示行并支持 ? 标记', () => {
+    expect(c.parseTracerouteLine(' 1?: [LOCALHOST]                      pmtu 1500')).toBeNull();
+    const h = c.parseTracerouteLine(' 1:  192.168.1.1                                          0.612ms');
+    expect(h).toMatchObject({ hop: 1, host: '192.168.1.1', timeout: false });
+    expect(h.avgMs).toBeCloseTo(0.612, 3);
+  });
+
+  test('resolveUniqueFileName 冲突时生成递增后缀避免覆盖并净化路径穿越', () => {
+    const existing = new Set(['report.pdf', 'report (1).pdf', 'README']);
+    const exists = (n) => existing.has(n);
+    expect(c.resolveUniqueFileName('fresh.txt', exists)).toBe('fresh.txt');
+    expect(c.resolveUniqueFileName('report.pdf', exists)).toBe('report (2).pdf');
+    expect(c.resolveUniqueFileName('README', exists)).toBe('README (1)');
+    const sanitized = c.resolveUniqueFileName('../../report.pdf', exists);
+    expect(sanitized).not.toContain('/');
+    expect(sanitized).not.toContain('..');
+  });
+
+  test('calculateSubnet 准确计算 /24、/26、/30、/31、/32 及子网划分', () => {
+    const r24 = c.calculateSubnet('192.168.10.35/24');
+    expect(r24).toMatchObject({
+      cidr: '192.168.10.0/24',
+      network: '192.168.10.0',
+      broadcast: '192.168.10.255',
+      netmask: '255.255.255.0',
+      wildcard: '0.0.0.255',
+      firstHost: '192.168.10.1',
+      lastHost: '192.168.10.254',
+      usableHosts: 254,
+      totalAddresses: 256,
+      ipClass: 'C',
+      scope: 'RFC 1918 私有局域网'
+    });
+    expect(r24.subnets).toHaveLength(4);
+    expect(r24.subnets[0].cidr).toBe('192.168.10.0/26');
+    expect(r24.subnets[3].cidr).toBe('192.168.10.192/26');
+
+    const rMask = c.calculateSubnet('10.0.0.130', '255.255.255.192');
+    expect(rMask).toMatchObject({
+      prefix: 26,
+      network: '10.0.0.128',
+      broadcast: '10.0.0.191',
+      usableHosts: 62
+    });
+
+    const r31 = c.calculateSubnet('172.16.0.0/31');
+    expect(r31).toMatchObject({ usableHosts: 2, firstHost: '172.16.0.0', lastHost: '172.16.0.1' });
+    expect(r31.subnets).toHaveLength(0);
+
+    const r32 = c.calculateSubnet('8.8.8.8/32');
+    expect(r32).toMatchObject({ usableHosts: 1, firstHost: '8.8.8.8', lastHost: '8.8.8.8', scope: '公网地址' });
+
+    expect(() => c.calculateSubnet('bad-ip/24')).toThrow(/无效/);
+    expect(() => c.calculateSubnet('192.168.1.1', '255.0.255.0')).toThrow(/连续/);
+    expect(() => c.calculateSubnet('192.168.1.1/33')).toThrow(/0–32/);
+  });
+
+  test('buildWolPacket 生成标准 102 字节魔术包并校验 MAC', () => {
+    const pkt = c.buildWolPacket('AA:BB:CC:DD:EE:FF');
+    expect(pkt).toHaveLength(102);
+    expect(pkt.subarray(0, 6).equals(Buffer.alloc(6, 0xff))).toBe(true);
+    const macBytes = Buffer.from('aabbccddeeff', 'hex');
+    for (let i = 0; i < 16; i++) {
+      expect(pkt.subarray(6 + i * 6, 12 + i * 6).equals(macBytes)).toBe(true);
+    }
+    expect(c.buildWolPacket('aa-bb-cc-dd-ee-ff').equals(pkt)).toBe(true);
+    expect(() => c.buildWolPacket('invalid-mac')).toThrow(/无效/);
+  });
+
+  test('isValidHttpUrl 仅允许 http/https 协议', () => {
+    expect(c.isValidHttpUrl('https://example.com/health')).toBe(true);
+    expect(c.isValidHttpUrl('http://127.0.0.1:8080/api')).toBe(true);
+    expect(c.isValidHttpUrl('file:///etc/passwd')).toBe(false);
+    expect(c.isValidHttpUrl('javascript:alert(1)')).toBe(false);
+    expect(c.isValidHttpUrl('not a url')).toBe(false);
+  });
+
+  test('parseListeningPorts 解析 ss / netstat (Linux & Windows) / lsof 输出', () => {
+    const ssOut = [
+      'Netid State  Recv-Q Send-Q Local Address:Port Peer Address:Port Process',
+      'tcp   LISTEN 0      128    127.0.0.1:5201     0.0.0.0:*         users:(("iperf",pid=4242,fd=3))',
+      'udp   UNCONN 0      0      0.0.0.0:5353       0.0.0.0:*         users:(("avahi",pid=88,fd=12))'
+    ].join('\n');
+    const rSs = c.parseListeningPorts(ssOut);
+    expect(rSs).toHaveLength(2);
+    expect(rSs[0]).toMatchObject({ protocol: 'TCP', address: '127.0.0.1', port: 5201, service: 'iPerf', pid: '4242', process: 'iperf' });
+    expect(rSs[1]).toMatchObject({ protocol: 'UDP', address: '0.0.0.0', port: 5353, pid: '88', process: 'avahi' });
+
+    const winOut = [
+      '  Proto  Local Address          Foreign Address        State           PID',
+      '  TCP    0.0.0.0:445            0.0.0.0:0              LISTENING       4',
+      '  TCP    192.168.1.5:50000      1.1.1.1:443            ESTABLISHED     900',
+      '  UDP    [::]:5353              *:*                                    1200'
+    ].join('\r\n');
+    const rWin = c.parseListeningPorts(winOut);
+    expect(rWin).toHaveLength(2);
+    expect(rWin[0]).toMatchObject({ protocol: 'TCP', port: 445, service: 'SMB', pid: '4' });
+    expect(rWin[1]).toMatchObject({ protocol: 'UDP', port: 5353, pid: '1200' });
+
+    const lsofOut = [
+      'COMMAND PID USER FD TYPE DEVICE SIZE/OFF NODE NAME',
+      'node 5512 dev 22u IPv4 0x1234 0t0 TCP 127.0.0.1:3000 (LISTEN)'
+    ].join('\n');
+    const rLsof = c.parseListeningPorts(lsofOut);
+    expect(rLsof).toHaveLength(1);
+    expect(rLsof[0]).toMatchObject({ protocol: 'TCP', port: 3000, service: 'Web/Dev', pid: '5512', process: 'node' });
+  });
+});
+
+describe('v1.6.0 P0 修复与 P1-P3 工具纯函数测试', () => {
+  test('describeScanRange & expandSubnet 修复 255.255.255.255 (/32) 边界并报告真实范围', () => {
+    expect(c.expandSubnet('192.168.1.5', '255.255.255.255')).toEqual(['192.168.1.5']);
+    const d32 = c.describeScanRange('192.168.1.5', '255.255.255.255');
+    expect(d32).toMatchObject({
+      cidr: '192.168.1.5/32',
+      scanCidr: '192.168.1.5/32',
+      prefix: 32,
+      count: 1,
+      firstIp: '192.168.1.5',
+      lastIp: '192.168.1.5',
+      clamped: false
+    });
+
+    const d16 = c.describeScanRange('10.20.30.40', '255.255.0.0');
+    expect(d16).toMatchObject({
+      cidr: '10.20.0.0/16',
+      scanCidr: '10.20.30.0/24',
+      prefix: 16,
+      count: 254,
+      originalHosts: 65534,
+      clamped: true
+    });
+  });
+
+  test('TCP 元数据 SHA-256 扩展与应用层 ACK 编码解析', () => {
+    const sha = 'a'.repeat(64);
+    const metaBuf = c.createMetadata('check.bin', 1024, { sha256: sha });
+    const parser = c.createMetadataParser();
+    parser.push(metaBuf);
+    expect(parser.meta.sha256).toBe(sha);
+
+    const badSha = Buffer.concat([Buffer.from(JSON.stringify({ fileName: 'x.bin', fileSize: 1, sha256: 'not-hex' }) + '\n'), c.MARKER]);
+    const p2 = c.createMetadataParser();
+    p2.push(badSha);
+    expect(p2.meta.sha256).toBeUndefined();
+
+    const ackBuf = c.createTransferAck({ ok: true, fileName: 'check.bin', savedBytes: 1024, sha256: sha });
+    expect(c.parseTransferAck(ackBuf)).toEqual({ ok: true, fileName: 'check.bin', savedBytes: 1024, sha256: sha });
+    expect(c.parseTransferAck(Buffer.from('no-marker'))).toBeNull();
+    expect(c.parseTransferAck(Buffer.alloc(0))).toBeNull();
+  });
+
+  test('iPerf 源地址绑定 (-B)、双向测试 (-d/-r) 与 UDP 抖动/丢包解析', () => {
+    expect(c.iperfServerArgs(5201, 'tcp', 'iperf2', { bindAddress: '192.168.1.10' }))
+      .toEqual(['-s', '-p', '5201', '-i', '1', '-B', '192.168.1.10']);
+    expect(c.iperfClientArgs({
+      ip: '192.168.1.20', port: 5201, protocol: 'tcp', duration: 5,
+      version: 'iperf2', parallel: 4, bindAddress: '192.168.1.10', bidirMode: 'dual'
+    })).toEqual(['-c', '192.168.1.20', '-p', '5201', '-t', '5', '-i', '1', '-P', '4', '-B', '192.168.1.10', '-d']);
+    expect(c.iperfClientArgs({
+      ip: '192.168.1.20', port: 5201, protocol: 'tcp', duration: 5,
+      version: 'iperf2', bidirMode: 'tradeoff'
+    })).toContain('-r');
+
+    const udp = c.parseIperfLine('[  3] 0.00-1.00 sec  1.25 MBytes  10.5 Mbits/sec   0.234 ms    2/  893 (0.22%)');
+    expect(udp.speed).toBeCloseTo(10.5);
+    expect(udp.jitterMs).toBeCloseTo(0.234);
+    expect(udp.lostPackets).toBe(2);
+    expect(udp.totalPackets).toBe(893);
+    expect(udp.lossPct).toBeCloseTo(0.22);
+  });
+
+  test('detectVirtualInterface / parseNicStats / parseRouteTable / extractDefaultGateway', () => {
+    expect(c.detectVirtualInterface('docker0', '02:42:ac:11:00:01')).toMatchObject({ isVirtual: true, virtualType: 'Docker / 容器' });
+    expect(c.detectVirtualInterface('utun3', '00:00:00:00:00:00')).toMatchObject({ isVirtual: true, virtualType: 'VPN / 隧道' });
+    expect(c.detectVirtualInterface('eth0', '00:0c:29:aa:bb:cc')).toMatchObject({ isVirtual: true, virtualType: 'VMware' });
+    expect(c.detectVirtualInterface('eth0', '00:1b:21:aa:bb:cc')).toEqual({ isVirtual: false, virtualType: '' });
+
+    const linuxProc = [
+      'Inter-|   Receive                                                |  Transmit',
+      ' face |bytes    packets errs drop fifo frame compressed multicast|bytes    packets errs drop fifo colls carrier compressed',
+      '  eth0: 1048576     800    1    0    0     0          0         0   524288     400    2    0    0     0       0          0'
+    ].join('\n');
+    const stLinux = c.parseNicStats(linuxProc, 'linux');
+    expect(stLinux.eth0).toEqual({ rxBytes: 1048576, rxPackets: 800, rxErrors: 1, txBytes: 524288, txPackets: 400, txErrors: 2 });
+
+    const macNetstat = [
+      'Name  Mtu   Network       Address            Ipkts Ierrs     Ibytes    Opkts Oerrs     Obytes  Coll',
+      'en0   1500  <Link#4>      aa:bb:cc:dd:ee:ff   1200     0     999000      800     1     444000     0'
+    ].join('\n');
+    const stMac = c.parseNicStats(macNetstat, 'darwin');
+    expect(stMac.en0).toMatchObject({ mtu: 1500, rxBytes: 999000, txBytes: 444000, txErrors: 1 });
+
+    const linuxRoutes = c.parseRouteTable([
+      'default via 192.168.1.1 dev eth0 proto dhcp metric 100',
+      '192.168.1.0/24 dev eth0 proto kernel scope link src 192.168.1.50 metric 100'
+    ].join('\n'));
+    expect(linuxRoutes).toHaveLength(2);
+    expect(c.extractDefaultGateway(linuxRoutes)).toEqual({ gateway: '192.168.1.1', iface: 'eth0' });
+
+    const winRoutes = c.parseRouteTable('  0.0.0.0   0.0.0.0   10.0.0.1   10.0.0.5   25\r\n');
+    expect(c.extractDefaultGateway(winRoutes)).toEqual({ gateway: '10.0.0.1', iface: '10.0.0.5' });
+
+    const macRoutes = c.parseRouteTable('default   172.16.0.1   UGScg   en0\n');
+    expect(c.extractDefaultGateway(macRoutes)).toEqual({ gateway: '172.16.0.1', iface: 'en0' });
+  });
+
+  test('报文辅助工具：HEX/UTF-8/Base64、字节序、数值解码与标准 CRC 向量', () => {
+    expect(c.convertDataFormat('ABC', 'utf8', 'hex')).toEqual({ ok: true, output: '41 42 43', byteLength: 3 });
+    expect(c.convertDataFormat('41 42 43', 'hex', 'base64')).toEqual({ ok: true, output: 'QUJD', byteLength: 3 });
+    expect(c.convertDataFormat('QUJD', 'base64', 'utf8')).toEqual({ ok: true, output: 'ABC', byteLength: 3 });
+    expect(c.convertDataFormat('0x41,0x00,0x42', 'hex', 'ascii')).toEqual({ ok: true, output: 'A.B', byteLength: 3 });
+    expect(() => c.parseHexString('ABC')).toThrow(/偶数/);
+    expect(() => c.parseHexString('ZZ')).toThrow(/非法/);
+
+    expect(c.swapEndian('01 02 03 04', 2)).toBe('02 01 04 03');
+    expect(c.swapEndian('01 02 03 04', 4)).toBe('04 03 02 01');
+    expect(() => c.swapEndian('01 02 03', 2)).toThrow(/整数倍/);
+
+    const nums = c.decodeBinaryNumbers('3F 80 00 00');
+    expect(nums.float32BE).toBe(1);
+    expect(nums.uint16BE).toBe(0x3F80);
+    expect(nums.uint16LE).toBe(0x803F);
+
+    // RevEng 标准校验向量 "123456789"
+    const std = c.computeChecksums('123456789', 'utf8');
+    expect(std).toMatchObject({
+      byteLength: 9,
+      crc8: '0xF4',
+      crc16Modbus: '0x4B37',
+      crc16ModbusLE: '37 4B',
+      crc16Ccitt: '0x29B1',
+      crc32: '0xCBF43926'
+    });
+
+    // Modbus RTU 经典读寄存器帧 01 03 00 00 00 02 -> CRC16 0x0BC4 (低字节在前 C4 0B)
+    const modbus = c.computeChecksums('01 03 00 00 00 02', 'hex');
+    expect(modbus.crc16Modbus).toBe('0x0BC4');
+    expect(modbus.crc16ModbusLE).toBe('C4 0B');
+  });
+
+  test('generateHtmlReport 严格转义用户输入防止 XSS', () => {
+    const html = c.generateHtmlReport({
+      title: '<script>alert(1)</script>',
+      category: '自动化验收',
+      passed: true,
+      params: { host: '"><img src=x onerror=alert(1)>' },
+      metrics: { 平均延迟: '1.2 ms' },
+      steps: [{ name: '<b>Step</b>', target: '127.0.0.1', summary: 'OK', passed: true }],
+      logs: ['line1 <script>']
+    });
+    expect(html).not.toContain('<script>alert(1)</script>');
+    expect(html).toContain('&lt;script&gt;alert(1)&lt;/script&gt;');
+    expect(html).toContain('&quot;&gt;&lt;img');
+    expect(html).toContain('通过 (PASS)');
+  });
+});
+

@@ -1,184 +1,80 @@
 /**
  * preload.js - NetTestTool Pro 预加载脚本
- * * 作用：作为渲染进程(前端)与主进程(后端)之间的安全桥梁。
- * 通过 contextBridge.exposeInMainWorld 将安全的 API 暴露给 window.api 对象。
+ * 通过 contextBridge.exposeInMainWorld 将安全的 IPC API 暴露给渲染进程。
  */
 
 const { contextBridge, ipcRenderer, webUtils } = require('electron');
 
+function bindSingleListener(channel, callback) {
+  ipcRenderer.removeAllListeners(channel);
+  ipcRenderer.on(channel, (_, data) => callback(data));
+}
+
 contextBridge.exposeInMainWorld('api', {
 
-  // ========================================================================
-  //                          1. 系统与网络信息模块
-  // ========================================================================
-  /**
-   * 获取本机网络接口列表
-   * @returns {Promise<Array>} 包含 name, ip, netmask, cidr, mac, ipv6 的对象数组
-   */
-  getInterfaces: () => ipcRenderer.invoke('net:interfaces'),
-
-  /**
-   * 获取主机概览信息 (主机名、平台、系统默认 DNS 服务器)
-   * @returns {Promise<Object>}
-   */
-  getHostInfo: () => ipcRenderer.invoke('net:host-info'),
-
-  /**
-   * 获取应用版本号
-   * @returns {Promise<string>}
-   */
+  // ==================== 1. 系统网络信息与网卡监控 ====================
   getVersion: () => ipcRenderer.invoke('app:version'),
-
-  /**
-   * 获取系统 ARP 表 (原始文本)
-   * @returns {Promise<string>} 原始 ARP 命令输出文本
-   */
+  getEnvironmentHealth: () => ipcRenderer.invoke('app:env-health'),
+  getInterfaces: () => ipcRenderer.invoke('net:interfaces'),
+  getHostInfo: () => ipcRenderer.invoke('net:host-info'),
+  getRoutingTable: () => ipcRenderer.invoke('net:routes'),
+  sampleNicTraffic: () => ipcRenderer.invoke('net:nic-sample'),
+  startNicMonitor: (intervalMs) => ipcRenderer.invoke('net:nic-start', intervalMs),
+  stopNicMonitor: () => ipcRenderer.invoke('net:nic-stop'),
+  onNicTrafficUpdate: (cb) => bindSingleListener('nic-traffic-update', cb),
+  getListeningPorts: () => ipcRenderer.invoke('net:listening-ports'),
+  getPublicIp: () => ipcRenderer.invoke('net:public-ip'),
   getArp: () => ipcRenderer.invoke('net:arp'),
-
-  /**
-   * 获取解析后的系统 ARP / 邻居表项
-   * @returns {Promise<Array>} [{ ip, mac, iface, state, vendor }]
-   */
   getArpEntries: () => ipcRenderer.invoke('net:arp-entries'),
 
-
-  // ========================================================================
-  //                          2. Ping 测试模块
-  // ========================================================================
-  /**
-   * 开始 Ping 测试
-   * @param {Object} config - { target: string, interval: number, size: number, count?: number }
-   */
+  // ==================== 2. Ping 与稳定性监控 ====================
   startPing: (config) => ipcRenderer.send('net:ping-start', config),
-
-  /**
-   * 停止 Ping 测试
-   */
   stopPing: () => ipcRenderer.send('net:ping-stop'),
+  onPingReply: (cb) => bindSingleListener('ping-reply', cb),
+  onPingSample: (cb) => bindSingleListener('ping-sample', cb),
+  onPingStatus: (cb) => bindSingleListener('ping-status', cb),
 
-  /**
-   * 监听 Ping 回复日志
-   * @param {Function} callback - (text) => void
-   */
-  onPingReply: (callback) => {
-    ipcRenderer.removeAllListeners('ping-reply');
-    ipcRenderer.on('ping-reply', (_, text) => callback(text));
-  },
+  startMultiPing: (config) => ipcRenderer.send('net:ping-multi-start', config),
+  stopMultiPing: () => ipcRenderer.send('net:ping-multi-stop'),
+  onMultiPingReply: (cb) => bindSingleListener('ping-multi-reply', cb),
+  onMultiPingStatus: (cb) => bindSingleListener('ping-multi-status', cb),
 
-  /**
-   * 监听 Ping 运行状态变化（含固定次数自动完成）
-   */
-  onPingStatus: (callback) => {
-    ipcRenderer.removeAllListeners('ping-status');
-    ipcRenderer.on('ping-status', (_, status) => callback(status));
-  },
+  startStability: (config) => ipcRenderer.send('net:stability-start', config),
+  stopStability: () => ipcRenderer.send('net:stability-stop'),
+  onStabilityStatus: (cb) => bindSingleListener('stability-status', cb),
+  onStabilityTick: (cb) => bindSingleListener('stability-tick', cb),
+  onStabilityEvent: (cb) => bindSingleListener('stability-event', cb),
 
-
-  // ========================================================================
-  //                          3. 网段扫描模块
-  // ========================================================================
-  /**
-   * 开始网段扫描
-   * @param {Object} config - { ip: string, timeout: number, netmask?: string }
-   */
+  // ==================== 3. 网段扫描 ====================
+  previewScanRange: (config) => ipcRenderer.invoke('net:scan-preview', config),
   startScan: (config) => ipcRenderer.send('net:scan-start', config),
-
-  /**
-   * 停止网段扫描
-   */
   stopScan: () => ipcRenderer.send('net:scan-stop'),
+  onScanStatus: (cb) => bindSingleListener('scan-status', cb),
+  onScanDeviceFound: (cb) => bindSingleListener('scan-device-found', cb),
 
-  /**
-   * 监听扫描总体状态更新 (进度、完成、错误)
-   * @param {Function} callback - (statusObj) => void
-   */
-  onScanStatus: (callback) => {
-    ipcRenderer.removeAllListeners('scan-status');
-    ipcRenderer.on('scan-status', (_, data) => callback(data));
-  },
-
-  /**
-   * 监听发现新设备事件 (单个设备信息)
-   * @param {Function} callback - (deviceObj) => void
-   */
-  onScanDeviceFound: (callback) => {
-    ipcRenderer.removeAllListeners('scan-device-found');
-    ipcRenderer.on('scan-device-found', (_, device) => callback(device));
-  },
-
-
-  // ========================================================================
-  //                          4. 吞吐量测试模块 (TCP/UDP)
-  // ========================================================================
-  /**
-   * 启动吞吐量测试服务端
-   * @param {Object} config - { port: number, protocol: 'tcp'|'udp', version: 'iperf2' }
-   * @returns {Promise<string>} 启动结果消息
-   */
+  // ==================== 4. 吞吐量测试 (iPerf 2) ====================
+  getIperfDiagnostics: () => ipcRenderer.invoke('net:tp-diag'),
   startServer: (config) => ipcRenderer.invoke('net:tp-server', config),
-
-  /**
-   * 停止服务端
-   */
   stopServer: () => ipcRenderer.send('net:tp-server-stop'),
-
-  /**
-   * 启动吞吐量测试客户端
-   * @param {Object} config - { ip, port, protocol, duration, bandwidth, version, parallel }
-   */
   startClient: (config) => ipcRenderer.send('net:tp-client-start', config),
-
-  /**
-   * 停止客户端测试
-   */
+  startRateLadder: (config) => ipcRenderer.send('net:tp-ladder-start', config),
+  startTpCompare: (config) => ipcRenderer.send('net:tp-compare-start', config),
   stopClient: () => ipcRenderer.send('net:tp-stop'),
+  onTpData: (cb) => bindSingleListener('tp-data', cb),
+  onTpLog: (cb) => bindSingleListener('tp-log', cb),
+  onTpMetrics: (cb) => bindSingleListener('tp-metrics', cb),
+  onTpBatchResult: (cb) => bindSingleListener('tp-batch-result', cb),
+  onTpServerStatus: (cb) => bindSingleListener('tp-server-status', cb),
+  onTpClientStatus: (cb) => bindSingleListener('tp-client-status', cb),
 
-  /**
-   * 监听实时速度数据 (Mbps)
-   * @param {Function} callback - (speedStr) => void
-   */
-  onTpData: (callback) => {
-    ipcRenderer.removeAllListeners('tp-data');
-    ipcRenderer.on('tp-data', (_, speed) => callback(speed));
-  },
-
-  /**
-   * 监听吞吐量测试日志
-   * @param {Function} callback - (msg) => void
-   */
-  onTpLog: (callback) => {
-    ipcRenderer.removeAllListeners('tp-log');
-    ipcRenderer.on('tp-log', (_, msg) => callback(msg));
-  },
-
-  /**
-   * 监听吞吐量服务端运行状态变化
-   */
-  onTpServerStatus: (callback) => {
-    ipcRenderer.removeAllListeners('tp-server-status');
-    ipcRenderer.on('tp-server-status', (_, status) => callback(status));
-  },
-
-  /**
-   * 监听吞吐量客户端运行状态变化
-   */
-  onTpClientStatus: (callback) => {
-    ipcRenderer.removeAllListeners('tp-client-status');
-    ipcRenderer.on('tp-client-status', (_, status) => callback(status));
-  },
-
-
-  // ========================================================================
-  //                          5. 文件传输模块 (集成 HRUFT)
-  // ========================================================================
-
+  // ==================== 5. 文件传输中心 ====================
   selectSavePath: () => ipcRenderer.invoke('file:select-save-path'),
   selectSendFile: () => ipcRenderer.invoke('file:select-send-file'),
   selectSendFiles: () => ipcRenderer.invoke('file:select-send-files'),
-
-  /**
-   * 获取拖拽 File 对象对应的本地真实路径（Electron 32+ sandbox 安全接口）
-   */
+  selectSendFolder: () => ipcRenderer.invoke('file:select-send-folder'),
+  expandPaths: (paths) => ipcRenderer.invoke('file:expand-paths', paths),
+  confirmReceive: (payload) => ipcRenderer.invoke('file:confirm-receive', payload),
+  openFolder: (targetPath) => ipcRenderer.invoke('file:open-folder', targetPath),
   getPathForFile: (file) => {
     try {
       if (webUtils && typeof webUtils.getPathForFile === 'function') {
@@ -189,117 +85,94 @@ contextBridge.exposeInMainWorld('api', {
       return '';
     }
   },
-
   startTransferServer: (config) => ipcRenderer.invoke('file:start-server', config),
   stopTransferServer: () => ipcRenderer.send('file:stop-server'),
   sendFile: (config) => ipcRenderer.send('file:send', config),
   sendFiles: (config) => ipcRenderer.send('file:send', config),
   cancelTransfer: (transferId) => ipcRenderer.send('file:cancel-transfer', transferId),
+  onTransferLog: (cb) => bindSingleListener('transfer-log', cb),
+  onTransferServerStatus: (cb) => bindSingleListener('transfer-server-status', cb),
+  onTransferHistoryUpdated: (cb) => bindSingleListener('transfer-history-updated', cb),
+  onFileReceiveConfirmRequest: (cb) => bindSingleListener('file-receive-confirm-request', cb),
+  onFileSendQueue: (cb) => bindSingleListener('file-send-queue', cb),
+  onFileSendStart: (cb) => bindSingleListener('file-send-start', cb),
+  onFileSendProgress: (cb) => bindSingleListener('file-send-progress', cb),
+  onFileSendComplete: (cb) => bindSingleListener('file-send-complete', cb),
+  onFileSendError: (cb) => bindSingleListener('file-send-error', cb),
+  onFileTransferStart: (cb) => bindSingleListener('file-transfer-start', cb),
+  onFileTransferProgress: (cb) => bindSingleListener('file-transfer-progress', cb),
+  onFileTransferComplete: (cb) => bindSingleListener('file-transfer-complete', cb),
+  onFileTransferError: (cb) => bindSingleListener('file-transfer-error', cb),
 
-  onTransferLog: (callback) => {
-    ipcRenderer.removeAllListeners('transfer-log');
-    ipcRenderer.on('transfer-log', (_, msg) => callback(msg));
-  },
+  // ==================== 6. TCP / UDP 调试助手 ====================
+  socketStart: (config) => ipcRenderer.invoke('sock:start', config),
+  socketStop: () => ipcRenderer.invoke('sock:stop'),
+  socketSend: (config) => ipcRenderer.invoke('sock:send', config),
+  socketKickClient: (clientId) => ipcRenderer.invoke('sock:kick', clientId),
+  socketResetStats: () => ipcRenderer.send('sock:reset-stats'),
+  onSocketStatus: (cb) => bindSingleListener('sock:status', cb),
+  onSocketData: (cb) => bindSingleListener('sock:data', cb),
+  onSocketClients: (cb) => bindSingleListener('sock:clients', cb),
+  onSocketStats: (cb) => bindSingleListener('sock:stats', cb),
+  onSocketEvent: (cb) => bindSingleListener('sock:event', cb),
 
-  onTransferServerStatus: (callback) => {
-    ipcRenderer.removeAllListeners('transfer-server-status');
-    ipcRenderer.on('transfer-server-status', (_, status) => callback(status));
-  },
-
-  onFileSendQueue: (callback) => {
-    ipcRenderer.removeAllListeners('file-send-queue');
-    ipcRenderer.on('file-send-queue', (_, status) => callback(status));
-  },
-
-  onFileSendStart: (callback) => {
-    ipcRenderer.removeAllListeners('file-send-start');
-    ipcRenderer.on('file-send-start', (_, data) => callback(data));
-  },
-
-  onFileSendProgress: (callback) => {
-    ipcRenderer.removeAllListeners('file-send-progress');
-    ipcRenderer.on('file-send-progress', (_, data) => callback(data));
-  },
-
-  onFileSendComplete: (callback) => {
-    ipcRenderer.removeAllListeners('file-send-complete');
-    ipcRenderer.on('file-send-complete', (_, data) => callback(data));
-  },
-
-  onFileSendError: (callback) => {
-    ipcRenderer.removeAllListeners('file-send-error');
-    ipcRenderer.on('file-send-error', (_, data) => callback(data));
-  },
-
-  onFileTransferStart: (callback) => {
-    ipcRenderer.removeAllListeners('file-transfer-start');
-    ipcRenderer.on('file-transfer-start', (_, data) => callback(data));
-  },
-
-  onFileTransferProgress: (callback) => {
-    ipcRenderer.removeAllListeners('file-transfer-progress');
-    ipcRenderer.on('file-transfer-progress', (_, data) => callback(data));
-  },
-
-  onFileTransferComplete: (callback) => {
-    ipcRenderer.removeAllListeners('file-transfer-complete');
-    ipcRenderer.on('file-transfer-complete', (_, data) => callback(data));
-  },
-
-  onFileTransferError: (callback) => {
-    ipcRenderer.removeAllListeners('file-transfer-error');
-    ipcRenderer.on('file-transfer-error', (_, data) => callback(data));
-  },
-
-
-  // ========================================================================
-  //                          6. 网络诊断工具箱 (端口/DNS/路由)
-  // ========================================================================
+  // ==================== 7. 网络诊断、HTTP 调试与报文辅助 ====================
   startPortScan: (config) => ipcRenderer.send('diag:port-start', config),
   stopPortScan: () => ipcRenderer.send('diag:port-stop'),
-  onPortResult: (callback) => {
-    ipcRenderer.removeAllListeners('diag:port-result');
-    ipcRenderer.on('diag:port-result', (_, data) => callback(data));
-  },
-  onPortStatus: (callback) => {
-    ipcRenderer.removeAllListeners('diag:port-status');
-    ipcRenderer.on('diag:port-status', (_, status) => callback(status));
-  },
-
+  onPortResult: (cb) => bindSingleListener('diag:port-result', cb),
+  onPortStatus: (cb) => bindSingleListener('diag:port-status', cb),
   dnsLookup: (config) => ipcRenderer.invoke('diag:dns-lookup', config),
-
   startTraceroute: (config) => ipcRenderer.send('diag:trace-start', config),
   stopTraceroute: () => ipcRenderer.send('diag:trace-stop'),
-  onTraceHop: (callback) => {
-    ipcRenderer.removeAllListeners('diag:trace-hop');
-    ipcRenderer.on('diag:trace-hop', (_, hop) => callback(hop));
-  },
-  onTraceStatus: (callback) => {
-    ipcRenderer.removeAllListeners('diag:trace-status');
-    ipcRenderer.on('diag:trace-status', (_, status) => callback(status));
-  },
+  onTraceHop: (cb) => bindSingleListener('diag:trace-hop', cb),
+  onTraceStatus: (cb) => bindSingleListener('diag:trace-status', cb),
+  runLayeredDiagnosis: (config) => ipcRenderer.invoke('diag:layered', config),
+  httpCheck: (config) => ipcRenderer.invoke('diag:http-check', config),
+  sendWol: (config) => ipcRenderer.invoke('diag:wol', config),
+  calcSubnet: (config) => ipcRenderer.invoke('diag:subnet-calc', config),
+  convertFormat: (config) => ipcRenderer.invoke('tool:convert-format', config),
+  swapEndian: (config) => ipcRenderer.invoke('tool:endian-swap', config),
+  computeChecksum: (config) => ipcRenderer.invoke('tool:checksum', config),
+  generateHtmlReport: (record) => ipcRenderer.invoke('tool:html-report', record),
 
+  // ==================== 8. 本地持久化存储 ====================
+  listDevices: () => ipcRenderer.invoke('store:devices-list'),
+  saveDevice: (device) => ipcRenderer.invoke('store:devices-save', device),
+  deleteDevice: (id) => ipcRenderer.invoke('store:devices-delete', id),
+  listTransferHistory: () => ipcRenderer.invoke('store:transfer-history-list'),
+  clearTransferHistory: () => ipcRenderer.invoke('store:transfer-history-clear'),
+  listTestHistory: () => ipcRenderer.invoke('store:test-history-list'),
+  saveTestHistory: (record) => ipcRenderer.invoke('store:test-history-save', record),
+  deleteTestHistory: (id) => ipcRenderer.invoke('store:test-history-delete', id),
+  clearTestHistory: () => ipcRenderer.invoke('store:test-history-clear'),
+  listSuites: () => ipcRenderer.invoke('store:suites-list'),
+  saveSuite: (suite) => ipcRenderer.invoke('store:suites-save', suite),
+  deleteSuite: (id) => ipcRenderer.invoke('store:suites-delete', id),
 
-  // ========================================================================
-  //                          7. 应用级控制与更新
-  // ========================================================================
-  onUpdaterStatus: (callback) => {
-    ipcRenderer.removeAllListeners('updater-status');
-    ipcRenderer.on('updater-status', (_, data) => callback(data));
-  },
+  // ==================== 9. 自动化测试 ====================
+  runAutomationSuite: (suite) => ipcRenderer.invoke('auto:run', suite),
+  stopAutomationSuite: () => ipcRenderer.send('auto:stop'),
+  onAutoStatus: (cb) => bindSingleListener('auto:status', cb),
+  onAutoStepResult: (cb) => bindSingleListener('auto:step-result', cb),
 
+  // ==================== 10. 应用级控制与清理 ====================
+  onUpdaterStatus: (cb) => bindSingleListener('updater-status', cb),
   openDevTools: () => ipcRenderer.send('app:devtools'),
 
   removeAllListeners: () => {
     const channels = [
-      'updater-status',
-      'ping-reply', 'ping-status',
+      'updater-status', 'nic-traffic-update',
+      'ping-reply', 'ping-sample', 'ping-status',
+      'ping-multi-reply', 'ping-multi-status',
+      'stability-status', 'stability-tick', 'stability-event',
       'scan-status', 'scan-device-found',
-      'tp-data', 'tp-log', 'tp-server-status', 'tp-client-status',
-      'transfer-log', 'transfer-server-status', 'file-send-queue',
-      'file-send-start', 'file-send-progress', 'file-send-complete', 'file-send-error',
+      'tp-data', 'tp-log', 'tp-metrics', 'tp-batch-result', 'tp-server-status', 'tp-client-status',
+      'transfer-log', 'transfer-server-status', 'transfer-history-updated', 'file-receive-confirm-request',
+      'file-send-queue', 'file-send-start', 'file-send-progress', 'file-send-complete', 'file-send-error',
       'file-transfer-start', 'file-transfer-progress', 'file-transfer-complete', 'file-transfer-error',
-      'diag:port-result', 'diag:port-status', 'diag:trace-hop', 'diag:trace-status'
+      'sock:status', 'sock:data', 'sock:clients', 'sock:stats', 'sock:event',
+      'diag:port-result', 'diag:port-status', 'diag:trace-hop', 'diag:trace-status',
+      'auto:status', 'auto:step-result'
     ];
     channels.forEach(ch => ipcRenderer.removeAllListeners(ch));
   }

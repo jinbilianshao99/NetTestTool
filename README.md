@@ -1,20 +1,23 @@
 # NetTestTool Pro
 
-一站式网络测试工具：网卡信息、Ping、局域网扫描、iPerf 2 吞吐量测试，以及基于 HRUFT 的可靠 UDP 文件传输。基于 Electron + Node.js，界面为深色主题。
+一站式跨平台桌面网络测试、调试与自动化验收工作台（基于 Electron + Node.js）。集成实时网卡监控与路由/ARP/端口视图、网段扫描与设备收藏库、单目标/多目标/长期稳定性 Ping 监控、iPerf 2 高级吞吐量测试、HRUFT/TCP 原子校验文件传输中心、TCP/UDP 调试助手、一键分层网络诊断与 HTTP/TLS 接口调试、嵌入式报文/CRC/子网辅助工具，以及可视化自动化验收与报告对比。
 
-> 当前版本：**v1.5.9**。本项目采用 [MIT License](LICENSE)。
+> 当前版本：**v1.6.0** · 更新明细见 [CHANGELOG.md](CHANGELOG.md) · 本项目采用 [MIT License](LICENSE)。
 
-## 功能
+## 核心功能矩阵
 
-| 模块 | 说明 |
+| 模块 | 主要能力 |
 | --- | --- |
-| 网络信息 | 列出本机非回环 IPv4 网卡、掩码、MAC 与系统 ARP 表 |
-| Ping | 自定义目标、间隔与包大小，Chart.js 实时绘制延迟曲线并统计最小/平均/最大 |
-| 局域网扫描 | 按网卡掩码计算扫描范围（大网段自动收敛到所在 /24，最多 20 并发），显示在线设备 IP/MAC 与进度 |
-| 吞吐量测试 | 内置 iPerf 2，支持服务端/客户端、TCP/UDP，实时带宽曲线与丢包提示 |
-| 文件传输 | HRUFT（可靠 UDP，BLAKE3 校验，支持 fast-start 弱网加速）与标准 TCP 双模式；支持多文件批量发送、发送前后文件大小一致性校验、校验失败时自动删除损坏的临时文件 |
+| **1. 网络信息与网卡监控** | 主机概览（系统、DNS、默认网关、按需检测公网出口 IP）、运行环境自检（iPerf2/HRUFT/Ping/Traceroute）、**实时网卡收发速率与累计流量监控**（MTU/链路速率/IPv6/虚拟网卡识别）、ARP 邻居表（OUI 厂商识别与一键唤醒）、本机监听端口（`ss`/`netstat`/`lsof`）与系统路由表 |
+| **2. 网段扫描与设备管理** | 按子网掩码精确展开（修复 `255.255.255.255` `/32` 边界，大网段自动收敛 `/24` 并提前展示扫描范围与数量）、真实 RTT 与 OUI 厂商识别；**本地持久化设备收藏库**（分组/备注/搜索），一键联动 Ping / 测端口 / 测速 / 传文件 / WoL 唤醒 |
+| **3. Ping 与稳定性监控** | **单目标详测**：逐包状态分类（成功/超时/不可达/命令缺失）、Chart.js 曲线超时断点显示、抖动与丢包统计；**多主机并行对比**（最多 10 节点）；**长期稳定性监控**（可用率、断网/恢复时间线、高延迟告警阈值、分时段统计） |
+| **4. 吞吐量测试 (iPerf 2)** | 服务端/客户端模式、多流并发 (`-P` + `[SUM]` 聚合)、双向测试 (`-d` / `-r`)、本地源网卡绑定 (`-B`)、UDP 抖动与丢包 KPI、**速率阶梯自动扫描**与 **TCP/UDP 自动对比** |
+| **5. 文件传输中心** | **HRUFT 4.1.0**（可靠 UDP、BLAKE3 校验、两端 MSS 配置、直连/短文件 `fast-start`、单文件完成后持续自动续听）与 **TCP 原子传输**（唯一 `.part` 临时文件防覆盖、严格字节长度校验、SHA-256 + 应用层 `###END_ACK###` 确认、重命名/跳过/覆盖策略与可选接收弹窗确认）；支持文件/文件夹拖拽队列、独立发送/接收进度卡片、本地持久化历史与失败一键重试 |
+| **6. TCP / UDP 调试助手** | TCP Client、多客户端 TCP Server（在线列表、指定单发、广播、踢出）、UDP 单播/广播/组播；支持 UTF-8 / ASCII / HEX 编解码、CRLF/LF 换行、定时循环发送、收发字节/包计数与报文导出 |
+| **7. 综合网络诊断与报文工具** | **一键分层诊断**（网卡 → 网关 → DNS → ICMP → TCP 端口定位断点）、TCP 端口探测、DNS 多记录查询、路由追踪（终态去重与缺失安装指引）、**HTTP/HTTPS 接口调试**（GET/POST/PUT/DELETE/PATCH/HEAD、自定义 Headers & Body、耗时瀑布、TLS 证书与响应体预览）、**嵌入式报文工具**（HEX/Base64/UTF-8/ASCII 互转、16/32/64 位大小端翻转与数值解码、CRC-8 / CRC-16 Modbus / CCITT / CRC-32 / Sum8 / XOR8）、IPv4/CIDR 子网计算器与 Wake-on-LAN |
+| **8. 自动化测试与历史报告** | 多步骤测试方案编排（Ping / 端口 / DNS / HTTP / iPerf）、重复轮数与每步验收阈值判定；**本地持久化测试历史库**，支持两项记录并排对比及 CSV / JSON / 独立可打印 HTML 报告导出 |
 
-**关于 iPerf 版本**：界面与打包二进制只提供 **iPerf 2**。上游在 `6bd6ad6` 中移除了不稳定的 iPerf 3 支持，本版本沿用该决定。
+> **关于 iPerf 版本**：界面与随包二进制统一提供稳定的 **iPerf 2**。Linux 随包 `bin/linux/iperf2` 由 iperf 2.2.1 源码编译并静态链接 `libstdc++`/`libgcc`（最高依赖 `GLIBC_2.38`，兼容 Ubuntu 24.04 / Debian 13 等系统）；若宿主机不兼容会自动回退至系统 `iperf`/`iperf2`，不可用时明确提示环境自检结果。
 
 ## 快速开始
 
@@ -24,103 +27,70 @@
 git clone https://github.com/jinbilianshao99/NetTestTool.git
 cd NetTestTool
 npm install
-npm run build:assets   # 从 main.ico 生成 build/ 下的图标资源
-npm run setup:binaries # 准备 iPerf 2（Linux/macOS 链接系统命令，Windows 自动下载）
+npm run build:assets   # 若缺少 build/ 图标则自动生成（幂等）
 npm start
 ```
 
-仓库已附带 `bin/linux/hruft`、`bin/windows/hruft.exe` 与 Windows 的 `iperf2.exe`。Linux 的 `bin/linux/iperf2` 由 iperf 2.2.1 源码静态编译产生，随包分发。macOS 的 HRUFT/iPerf 二进制需由对应平台自行提供（见 CI 工作流）。
+仓库已内置：
+- Linux x64：`bin/linux/hruft` (v4.1.0)、`bin/linux/iperf2` (v2.2.1, GLIBC 2.38)
+- Windows x64：`bin/windows/hruft.exe` (v4.1.0 + LLVM 运行时 DLL)、`bin/windows/iperf2.exe`
+- macOS：发布 CI 通过 Homebrew `iperf` 自动准备 `bin/mac/iperf2`
 
-## 测试
-
-测试文件全部放在项目目录 `tests/` 下：
-
-```bash
-npm test              # 43 个用例：纯逻辑 + 真实 TCP socket + 真实 iperf2/HRUFT 二进制
-npm run test:coverage # 生成 coverage/ 报告
-```
-
-- `tests/core.test.js`：输入白名单（命令注入防御）、参数构造、文件名净化、二进制元数据流解析、单位换算与 iperf/HRUFT 输出解析。
-- `tests/integration.test.js`：真实 TCP 传输（256 KB 随机二进制、中文文件名、逐字节分片、含非法 UTF-8 字节载荷）、真实 iPerf 2 本机跑一轮、HRUFT 二进制可执行性。
-
-## 打包
+## 测试与质量保障
 
 ```bash
-npm run build:assets          # 生成图标资源（幂等）
-npm run prebuild              # 校验当前平台二进制与构建资源
-npm run build:linux           # AppImage / deb / rpm
-npm run build:win             # NSIS 安装程序 / portable（Linux 上通过 wine + NSIS 交叉构建）
-npm run build:publishable     # 一次构建 Windows + Linux，不自动发布
+npm run lint          # ESLint 静态规范检查
+npm test              # 运行全部 3 个测试套件（纯逻辑 + 主进程模块回归 + 真实二进制集成测试）
+npm run test:coverage # 生成覆盖率报告
 ```
 
-产物输出到 `app_file/`。RPM 未列入默认目标，因为部分构建环境缺少 `rpmbuild`（fpm 会因此中止整个构建）；如已安装 rpm 工具链，可运行 `npm run build:rpm` 单独产出 `.rpm`。
+- `tests/core.test.js`：参数白名单与注入防御、`/32` (`255.255.255.255`) 网段边界、SHA-256 元数据与应用层 ACK、iPerf `-P`/`-B`/`-d`/`-r` 与 UDP 抖动解析、网卡/路由/端口跨平台解析、标准 RevEng & Modbus RTU CRC 校验向量、HTML 报告 XSS 转义。
+- `tests/main-modules.test.js`：5 项 P0 阻塞问题专项回归证明（同名断传保护、严格长度校验、1 MiB 对端秒断防误报、HRUFT 4.1.0 多文件连续收发、Linux iPerf2 环境自检），以及持久化存储、TCP/UDP 调试助手、HTTP POST、分层诊断与自动化验收套件端到端测试。
+- `tests/integration.test.js`：256 KB 随机二进制跨 chunk 分片 TCP 传输、真实 HRUFT 4.1.0 `--fast-start` 与真实 `iperf2` 本机回环实测。
 
-| 平台 | 产物 | 构建环境 |
+## 打包与跨平台发布
+
+```bash
+npm run prebuild              # 校验目标平台二进制与构建资源
+npm run build:linux           # 输出 AppImage 与 deb 至 app_file/
+npm run build:win             # 输出 NSIS 安装包与 Portable 便携版至 app_file/
+npm run build:mac             # 在 macOS 上输出 dmg 与 zip 至 app_file/
+```
+
+| 平台 | Release 产物 | 构建环境 |
 | --- | --- | --- |
-| Windows x64 | `.exe` (NSIS)、portable `.exe` | Linux（wine + NSIS）或 Windows |
-| Linux x64 | `.AppImage`、`.deb` | Linux |
-| macOS | `.dmg`、`.zip` | **必须 macOS**（DMG 依赖 hdiutil，签名/公证需要 Apple 证书） |
+| **Windows x64** | `NetTestToolPro-Setup-1.6.0.exe` (NSIS)、`NetTestToolPro-Portable-1.6.0.exe` | GitHub Actions `windows-latest` |
+| **Linux x64** | `NetTestToolPro-1.6.0.AppImage`、`net-test-tool-pro_1.6.0_amd64.deb` | GitHub Actions `ubuntu-latest` |
+| **macOS (arm64)** | `NetTestToolPro-1.6.0-arm64.dmg`、`NetTestToolPro-1.6.0-arm64.zip` | GitHub Actions `macos-14` |
 
-Linux 无法产出可验证的 macOS DMG，因此本仓库的 Release 提供 Windows 与 Linux 安装包；macOS 构建由 [`.github/workflows/release.yml`](.github/workflows/release.yml) 在 macOS runner 上完成。
+推送 `v*` 标签或手动触发 [`.github/workflows/release.yml`](.github/workflows/release.yml) 会自动并发构建 Windows / Linux / macOS 三平台安装包并生成统一的 `SHA256SUMS.txt` 挂载到对应 GitHub Release。
 
 ## 项目结构
 
 ```text
-├── main.js               # Electron 主进程：IPC、子进程、网络与文件传输
-├── preload.js            # contextBridge 安全网桥
-├── renderer.js           # 渲染进程：UI 与 Chart.js 图表
+├── main.js               # Electron 主进程：窗口管理、IPC 注册与退出清理
+├── preload.js            # contextBridge 安全网桥（contextIsolation + sandbox）
+├── renderer.js           # 渲染进程核心模块（信息/扫描/Ping/吞吐量/文件传输）
+├── renderer-pro.js       # 渲染进程扩展模块（设备库/稳定性/Socket/诊断/报文/自动化/报告）
 ├── index.html / styles.css
-├── lib/core.js           # 与 Electron 无关的纯逻辑（主进程与测试共用）
-├── lib/main/             # 主进程模块（runtime/system/ping/scan/throughput/transfer）
-├── bin/                  # 各平台 HRUFT 与 iPerf 2 二进制
-├── build/                # electron-builder 图标资源（由 build:assets 生成）
-├── scripts/              # 构建资源、二进制准备、预检脚本
-├── tests/                # 深度测试（项目内）
-└── .github/workflows/    # macOS 发版 CI
+├── lib/core.js           # 与 Electron 无关的纯逻辑（校验、协议解析、子网、CRC、HTML 报告）
+├── lib/main/             # 主进程功能模块（runtime/storage/system/ping/scan/throughput/transfer/diagnostics/socket-debug/automation）
+├── bin/                  # 随包 HRUFT 与 iPerf 2 二进制
+├── build/                # electron-builder 图标与背景资源
+├── scripts/              # 构建资源、二进制准备、打包预检与产物归集脚本
+├── tests/                # 单元测试与端到端集成测试
+└── .github/workflows/    # CI 测试 (test.yml) 与跨平台发版 (release.yml)
 ```
 
 ## 安全说明
 
-- 所有外部命令使用 `spawn` + 参数数组，用户输入经白名单校验，不拼接 shell 字符串。
-- 接收端对远端提供的文件名做净化，拒绝路径穿越，且只写入用户选定的保存目录。
-- 渲染进程隔离（`contextIsolation: true`、`nodeIntegration: false`），网络派生数据写入 DOM 前统一转义。
-
-## v1.5.9 更新（本版）
-
-- **代码结构**：main.js 从 1480 行拆成 lib/main/ 五个模块加一个薄组合层，共享运行时（路径解析、IPC、并发）收敛到 runtime.js。
-- **HRUFT 弱网加速**：文件传输面板新增 fast-start 开关，弱网/小文件场景更快。
-- **多文件批量发送**：支持一次选择多个文件逐个发送（TCP 与 HRUFT 均可）。
-- **发送一致性校验**：发送前记录文件大小，结束后再次核对，传输中被修改会给出告警。
-- **校验失败处理**：哈希校验失败时明确提示接收端已删除损坏的 `.part` 临时文件，引导重新传输（与 HRUFT v4.1.0 的实际行为一致）。
-- **日志优化**：吞吐量与文件传输日志从逐行刷屏改为「分隔线 + 摘要 + 汇总」的分层格式，关键信息一目了然。
-- 自动更新状态机抽成纯函数并纳入测试。
-
-### v1.5.9：修复审查发现的问题（本版）
-
-- **随包 HRUFT 升级到 v4.1.0**：用 /opt 下的 llvm-mingw 重新交叉编译 Windows 二进制、Linux 原生重编，两端实跑确认 --fast-start 真正生效（此前随包是旧版，勾选会报 Unknown option）。Windows 运行时 DLL 一并换成 LLVM 的 libc++.dll / libunwind.dll / libwinpthread-1.dll，移除旧 Cygwin DLL。
-- **修正 .part 文案**：HRUFT 校验失败时会删除损坏的 .part，日志与 README 已改为如实提示「请重新传输」。
-- 修掉 selectFile() 降级分支弹两次文件选择框、formatIperfError 返回 null 时渲染出「null」日志、release.yml 手动触发时忽略填写的 tag 三处问题。
-- **测试闸门**：新增拿随包二进制实跑的集成测试（版本、--fast-start、wine 下跑 Windows exe），CI 的 Windows runner 改为显式 test.skip，不再静默假绿灯。
-
+- 所有外部命令使用 `spawn` + 参数数组，用户输入经白名单校验，绝不拼接 shell 字符串。
+- 文件接收端净化远端文件名拒绝路径穿越，先写唯一 `.part` 临时文件并严格校验长度与哈希后再原子提交。
+- 渲染进程启用 `contextIsolation: true`、`nodeIntegration: false`、`sandbox: true`，所有网络来源数据与 HTML 报告均统一转义防 XSS。
 
 ## 自动更新
 
-Windows 安装版与 Linux 版内置基于 electron-updater 的自动更新，发布渠道为本仓库的 GitHub Releases。应用启动后在后台检查新版本，发现新版本自动下载并在退出时安装（进度以应用内 toast 提示）。便携版（Portable）不参与自动更新。
-
-## 常见问题
-
-**Q: 吞吐量测试提示找不到 iPerf？**  
-A: 运行 `npm run setup:binaries`，或按平台安装 `iperf`（Debian/Ubuntu: `sudo apt install iperf`；Arch: `sudo pacman -S iperf2`；macOS: `brew install iperf`）后重跑。
-
-**Q: Linux 上 HRUFT 提示权限不足？**  
-A: 运行 `chmod +x bin/linux/hruft`（`npm run prebuild` 会自动修正）。
-
-**Q: 为什么不提供 iPerf 3？**  
-A: 上游已移除该支持，界面与打包二进制统一为 iPerf 2。
-
-## 贡献
-
-欢迎 Issue / Pull Request。提交前请确保 `npm test` 通过。
+Windows NSIS 安装版与 Linux AppImage/deb 内置基于 `electron-updater` 的自动更新，渠道为本仓库 GitHub Releases（应用启动后后台静默检查，下载就绪后在退出时安装）。
 
 ## 许可
 
