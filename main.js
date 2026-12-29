@@ -8,6 +8,7 @@ const { createPingModule } = require('./lib/main/ping');
 const { createArpModule, createScanModule } = require('./lib/main/scan');
 const { createThroughputModule } = require('./lib/main/throughput');
 const { createTransferModule } = require('./lib/main/transfer');
+const { createDiagnosticsModule } = require('./lib/main/diagnostics');
 
 const mainWindowRef = { current: null };
 const isDev = !app.isPackaged;
@@ -19,17 +20,20 @@ const ArpModule = createArpModule(rt);
 const ScanModule = createScanModule(rt);
 const ThroughputModule = createThroughputModule(rt);
 const FileTransferModule = createTransferModule(rt);
+const DiagnosticsModule = createDiagnosticsModule(rt);
 
 function createWindow() {
     const win = new BrowserWindow({
-        width: 1280, height: 850, minWidth: 1000, minHeight: 700,
-        backgroundColor: '#0f0f1e',
+        width: 1280, height: 860, minWidth: 1020, minHeight: 700,
+        show: false,
+        backgroundColor: '#0b0f14',
         webPreferences: {
             preload: path.join(__dirname, 'preload.js'),
             contextIsolation: true, nodeIntegration: false, sandbox: true
         }
     });
     mainWindowRef.current = win;
+    win.once('ready-to-show', () => win.show());
     win.loadFile('index.html');
     if (isDev) win.webContents.openDevTools();
     win.on('closed', () => { if (mainWindowRef.current === win) mainWindowRef.current = null; });
@@ -37,13 +41,16 @@ function createWindow() {
 }
 
 function setupIpcHandlers() {
+    ipcMain.handle('app:version', () => app.getVersion());
     ipcMain.on('app:devtools', () => {
         if (mainWindowRef.current && !mainWindowRef.current.isDestroyed() && isDev) mainWindowRef.current.webContents.openDevTools();
     });
     ipcMain.handle('net:interfaces', SystemInfoModule.getInterfaces);
+    ipcMain.handle('net:host-info', SystemInfoModule.getHostInfo);
     ipcMain.on('net:ping-start', (e, c) => PingModule.start(c));
     ipcMain.on('net:ping-stop', () => PingModule.stop());
     ipcMain.handle('net:arp', ArpModule.getTable);
+    ipcMain.handle('net:arp-entries', ArpModule.getEntries);
     ipcMain.on('net:scan-start', (e, c) => ScanModule.start(c));
     ipcMain.on('net:scan-stop', () => ScanModule.stop());
     ipcMain.handle('net:tp-server', (e, c) => ThroughputModule.startServer(c));
@@ -57,6 +64,12 @@ function setupIpcHandlers() {
     ipcMain.on('file:stop-server', () => FileTransferModule.stopServer());
     ipcMain.on('file:send', (e, c) => FileTransferModule.send(c));
     ipcMain.on('file:cancel-transfer', (e, id) => FileTransferModule.cancelHruft(id));
+    // 网络诊断模块
+    ipcMain.on('diag:port-start', (e, c) => DiagnosticsModule.startPortScan(c));
+    ipcMain.on('diag:port-stop', () => DiagnosticsModule.stopPortScan());
+    ipcMain.handle('diag:dns-lookup', (e, c) => DiagnosticsModule.dnsLookup(c));
+    ipcMain.on('diag:trace-start', (e, c) => DiagnosticsModule.startTraceroute(c));
+    ipcMain.on('diag:trace-stop', () => DiagnosticsModule.stopTraceroute());
 }
 
 function setupAutoUpdater() {
@@ -71,7 +84,7 @@ function setupAutoUpdater() {
 }
 
 function cleanupAll() {
-    for (const mod of [FileTransferModule, ScanModule, PingModule, ThroughputModule]) {
+    for (const mod of [FileTransferModule, ScanModule, PingModule, ThroughputModule, DiagnosticsModule]) {
         try { mod.cleanup(); } catch (e) { console.warn('[Cleanup] 清理失败:', e.message); }
     }
 }

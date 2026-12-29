@@ -289,3 +289,136 @@ describe('自动更新状态机 (updaterMessage)', () => {
     expect(r.message).toBe('');
   });
 });
+
+describe('新增解析器与辅助函数 (clampNum / Ping RTT / ARP / OUI / 多行 JSON)', () => {
+  test('clampNum 保留小数并钳制到边界', () => {
+    expect(c.clampNum(0.5, 0.1, 3600, 1)).toBeCloseTo(0.5);
+    expect(c.clampNum(0.05, 0.1, 3600, 1)).toBeCloseTo(0.1);
+    expect(c.clampNum(9999, 0.1, 3600, 1)).toBe(3600);
+    expect(c.clampNum('bad', 0.1, 3600, 1)).toBe(1);
+    expect(c.clampNum('', 0.1, 3600, 1)).toBe(1);
+  });
+
+  test('parsePingRtt 兼容中英文与亚毫秒输出', () => {
+    expect(c.parsePingRtt('64 bytes from 8.8.8.8: icmp_seq=1 ttl=118 time=12.4 ms')).toEqual({ rtt: 12.4, subMs: false });
+    expect(c.parsePingRtt('来自 127.0.0.1 的回复: 字节=32 时间<1ms TTL=128')).toEqual({ rtt: 1, subMs: true });
+    expect(c.parsePingRtt('Request timed out.')).toEqual({ rtt: null, subMs: false });
+  });
+
+  test('lookupVendor 识别常见厂商与随机/虚拟 MAC', () => {
+    expect(c.lookupVendor('00:0c:29:11:22:33')).toBe('VMware');
+    expect(c.lookupVendor('dc-a6-32-aa-bb-cc')).toBe('Raspberry Pi');
+    expect(c.lookupVendor('52:54:00:12:34:56')).toBe('QEMU / KVM');
+    expect(c.lookupVendor('f4:cf:e2:aa:bb:cc')).toBe('Cisco');
+    // Locally administered unicast MAC (bit1=1, bit0=0)
+    expect(c.lookupVendor('da:11:22:33:44:55')).toBe('随机 / 虚拟 MAC');
+    expect(c.lookupVendor('Unknown')).toBe('Unknown');
+  });
+
+  test('parseArpOutput 同时支持 Linux ip neigh、macOS/Linux arp 与 Windows arp', () => {
+    const ipNeigh = [
+      '192.168.1.1 dev eth0 lladdr 14:cc:20:aa:bb:cc REACHABLE',
+      '192.168.1.2 dev eth0 FAILED'
+    ].join('\n');
+    const r1 = c.parseArpOutput(ipNeigh);
+    expect(r1).toHaveLength(1);
+    expect(r1[0]).toMatchObject({ ip: '192.168.1.1', mac: '14:CC:20:AA:BB:CC', iface: 'eth0', vendor: 'TP-Link' });
+
+    const unixArp = '? (10.0.0.1) at 0:c:29:1:2:3 on en0 ifscope [ethernet]';
+    const r2 = c.parseArpOutput(unixArp);
+    expect(r2).toHaveLength(1);
+    expect(r2[0]).toMatchObject({ ip: '10.0.0.1', mac: '00:0C:29:01:02:03', iface: 'en0', vendor: 'VMware' });
+
+    const winArp = [
+      'Interface: 192.168.1.10 --- 0x4',
+      '  192.168.1.1           14-cc-20-11-22-33     dynamic',
+      '  192.168.1.255         ff-ff-ff-ff-ff-ff     static'
+    ].join('\r\n');
+    const r3 = c.parseArpOutput(winArp);
+    expect(r3).toHaveLength(1);
+    expect(r3[0]).toMatchObject({ ip: '192.168.1.1', mac: '14:CC:20:11:22:33', vendor: 'TP-Link' });
+  });
+
+  test('createJsonBlockExtractor 正确提取 HRUFT 多行缩进 JSON 与单行 JSON', () => {
+    const ext = c.createJsonBlockExtractor();
+    expect(ext.feed('=== Transfer Summary ===')).toEqual({ type: 'text', line: '=== Transfer Summary ===' });
+    expect(ext.feed('{')).toEqual({ type: 'buffering' });
+    expect(ext.feed('  "meta": {')).toEqual({ type: 'buffering' });
+    expect(ext.feed('    "filename": "a{b}.bin",')).toEqual({ type: 'buffering' });
+    expect(ext.feed('    "hash_match": true')).toEqual({ type: 'buffering' });
+    expect(ext.feed('  }')).toEqual({ type: 'buffering' });
+    const done = ext.feed('}');
+    expect(done.type).toBe('json');
+    expect(done.data).toEqual({ meta: { filename: 'a{b}.bin', hash_match: true } });
+    expect(ext.active).toBe(false);
+
+    // 单行 JSON 也正常提取
+    const single = ext.feed('{"type":"progress","percent":50}');
+    expect(single).toEqual({ type: 'json', data: { type: 'progress', percent: 50 } });
+  });
+
+  test('formatIperfError 对 GLIBC 不兼容给出明确提示', () => {
+    expect(c.formatIperfError('libm.so.6: version `GLIBC_2.43\' not found')).toContain('GLIBC');
+  });
+});
+
+describe('网络诊断与并行流扩展 (端口/DNS/路由追踪/iPerf -P)', () => {
+  test('parsePortSpec 支持单端口、列表、区间与去重排序，拒绝非法与超大范围', () => {
+    expect(c.parsePortSpec('443, 22, 80, 22')).toEqual([22, 80, 443]);
+    expect(c.parsePortSpec('5201-5203, 80')).toEqual([80, 5201, 5202, 5203]);
+    expect(() => c.parsePortSpec('')).toThrow(/请输入/);
+    expect(() => c.parsePortSpec('0')).toThrow(/无效/);
+    expect(() => c.parsePortSpec('100-50')).toThrow(/无效/);
+    expect(() => c.parsePortSpec('1-5000')).toThrow(/最多/);
+    expect(() => c.parsePortSpec('80;id')).toThrow(/无法识别/);
+  });
+
+  test('lookupPortService 识别常见端口服务', () => {
+    expect(c.lookupPortService(22)).toBe('SSH');
+    expect(c.lookupPortService(5201)).toBe('iPerf');
+    expect(c.lookupPortService(5202)).toBe('HRUFT');
+    expect(c.lookupPortService(65432)).toBe('Unknown');
+  });
+
+  test('isValidDnsRecordType 校验 DNS 记录类型白名单', () => {
+    for (const t of ['A', 'AAAA', 'CNAME', 'MX', 'TXT', 'NS', 'PTR', 'ALL', 'a']) {
+      expect(c.isValidDnsRecordType(t)).toBe(true);
+    }
+    expect(c.isValidDnsRecordType('ANY;id')).toBe(false);
+  });
+
+  test('tracerouteArgs 构造各平台安全参数数组并防御注入', () => {
+    expect(c.tracerouteArgs('8.8.8.8', 20, 'win32')).toEqual({
+      cmd: 'tracert', args: ['-d', '-h', '20', '-w', '1000', '8.8.8.8']
+    });
+    expect(c.tracerouteArgs('1.1.1.1', 15, 'linux', 'traceroute')).toEqual({
+      cmd: 'traceroute', args: ['-n', '-m', '15', '-w', '2', '1.1.1.1']
+    });
+    expect(c.tracerouteArgs('1.1.1.1', 15, 'linux', 'tracepath')).toEqual({
+      cmd: 'tracepath', args: ['-n', '-m', '15', '1.1.1.1']
+    });
+    expect(() => c.tracerouteArgs('1.1.1.1; rm -rf /', 10, 'linux')).toThrow(/无效/);
+  });
+
+  test('parseTracerouteLine 解析 Linux/Windows 跳点与超时行', () => {
+    const h1 = c.parseTracerouteLine(' 1  192.168.1.1  1.120 ms  0.980 ms  1.050 ms');
+    expect(h1).toMatchObject({ hop: 1, host: '192.168.1.1', timeout: false });
+    expect(h1.avgMs).toBeCloseTo(1.05, 2);
+
+    const h2 = c.parseTracerouteLine('  2    <1 ms     1 ms     2 ms  10.0.0.1');
+    expect(h2).toMatchObject({ hop: 2, host: '10.0.0.1', timeout: false });
+    expect(h2.rtts).toEqual([1, 1, 2]);
+
+    const h3 = c.parseTracerouteLine(' 3  * * *');
+    expect(h3).toEqual({ hop: 3, host: '*', rtts: [], avgMs: null, timeout: true });
+
+    expect(c.parseTracerouteLine('traceroute to 8.8.8.8, 30 hops max')).toBeNull();
+  });
+
+  test('iperfClientArgs 支持 -P 并行流参数且默认 1 时不附加', () => {
+    const single = c.iperfClientArgs({ ip: '10.0.0.1', port: 5201, protocol: 'tcp', duration: 5, version: 'iperf2', parallel: 1 });
+    expect(single).not.toContain('-P');
+    const multi = c.iperfClientArgs({ ip: '10.0.0.1', port: 5201, protocol: 'tcp', duration: 5, version: 'iperf2', parallel: 4 });
+    expect(multi.slice(-2)).toEqual(['-P', '4']);
+  });
+});
