@@ -91,9 +91,9 @@ jobs:
           cache: 'npm'
       - name: Install dependencies
         run: npm ci
-      - name: Lint & test
+      - name: Lint & test (strict Windows binary check)
         env:
-          NTT_EXPECT_PLATFORM_BINARIES: '0'
+          NTT_EXPECT_PLATFORM_BINARIES: '1'
         run: |
           npm run lint
           npm test

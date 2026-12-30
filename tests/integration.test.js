@@ -102,16 +102,116 @@ describe('TCP 文件传输（真实 socket，二进制完整性）', () => {
   }, 15000);
 });
 
-describe('随包二进制可用性（平台感知，二进制缺失时显式 skip）', () => {
+/**
+ * 轻量 PE/PE32+ 导入表解析器（纯 Buffer，跨平台可运行）：
+ * 用于静态审计 bin/windows/*.exe 导入的 DLL，杜绝误打入依赖 Cygwin/MinGW 外部 DLL 的可执行文件。
+ */
+function parsePeImportedDlls(filePath) {
+  const buf = fs.readFileSync(filePath);
+  if (buf.length < 0x40 || buf.toString('ascii', 0, 2) !== 'MZ') {
+    throw new Error(`非有效 MZ 可执行文件: ${filePath}`);
+  }
+  const peOff = buf.readUInt32LE(0x3C);
+  if (buf.toString('ascii', peOff, peOff + 4) !== 'PE\0\0') {
+    throw new Error(`非有效 PE 头: ${filePath}`);
+  }
+  const numSections = buf.readUInt16LE(peOff + 6);
+  const optSize = buf.readUInt16LE(peOff + 20);
+  const optOff = peOff + 24;
+  const magic = buf.readUInt16LE(optOff);
+  const isPe64 = magic === 0x20B;
+  const dataDirOff = optOff + (isPe64 ? 112 : 96);
+  const importRva = buf.readUInt32LE(dataDirOff + 8);
+  if (!importRva) return { isPe64, dlls: [] };
+
+  const secOff = optOff + optSize;
+  const sections = [];
+  for (let i = 0; i < numSections; i++) {
+    const o = secOff + i * 40;
+    sections.push({
+      vsize: buf.readUInt32LE(o + 8),
+      vaddr: buf.readUInt32LE(o + 12),
+      rawSize: buf.readUInt32LE(o + 16),
+      rawPtr: buf.readUInt32LE(o + 20)
+    });
+  }
+  const rvaToOff = (rva) => {
+    for (const s of sections) {
+      const span = Math.max(s.vsize, s.rawSize);
+      if (rva >= s.vaddr && rva < s.vaddr + span) return s.rawPtr + (rva - s.vaddr);
+    }
+    return null;
+  };
+  const readCString = (off) => {
+    let end = off;
+    while (end < buf.length && buf[end] !== 0) end++;
+    return buf.toString('ascii', off, end);
+  };
+
+  const dlls = [];
+  let descOff = rvaToOff(importRva);
+  while (descOff !== null && descOff + 20 <= buf.length) {
+    const nameRva = buf.readUInt32LE(descOff + 12);
+    if (!nameRva) break;
+    const nameOff = rvaToOff(nameRva);
+    if (nameOff !== null) dlls.push(readCString(nameOff));
+    descOff += 20;
+  }
+  return { isPe64, dlls };
+}
+
+describe('Windows 随包二进制 PE 依赖静态审计（跨平台执行）', () => {
+  const winDir = path.join(root, 'bin', 'windows');
+  const BUILTIN_WIN_DLL_RE = /^(kernel32|ws2_32|advapi32|user32|shell32|ole32|msvcrt|ucrtbase|ntdll|bcrypt|crypt32|iphlpapi|secur32|shlwapi|rpcrt4|api-ms-win-[\w-]+)\.dll$/i;
+
+  test('bin/windows/iperf2.exe 为 64 位原生 PE 且零 Cygwin / MinGW 外部 DLL 依赖', () => {
+    const exe = path.join(winDir, 'iperf2.exe');
+    expect(fs.existsSync(exe)).toBe(true);
+    const { isPe64, dlls } = parsePeImportedDlls(exe);
+    expect(isPe64).toBe(true);
+    expect(dlls.length).toBeGreaterThan(0);
+    // 严禁任何 cygwin / cyggcc / cygstdc++ / libgcc / libstdc++ / libwinpthread 外部 DLL
+    const externalDlls = dlls.filter(d => !BUILTIN_WIN_DLL_RE.test(d));
+    expect(externalDlls).toEqual([]);
+  });
+
+  test('bin/windows/hruft.exe 所有非系统 DLL 均已随包附带在 bin/windows/ 目录', () => {
+    const exe = path.join(winDir, 'hruft.exe');
+    expect(fs.existsSync(exe)).toBe(true);
+    const { isPe64, dlls } = parsePeImportedDlls(exe);
+    expect(isPe64).toBe(true);
+    const missingBundled = dlls
+      .filter(d => !BUILTIN_WIN_DLL_RE.test(d))
+      .filter(d => !fs.existsSync(path.join(winDir, d)));
+    expect(missingBundled).toEqual([]);
+  });
+});
+
+describe('随包二进制可用性（Linux 与 Windows 均真机实测）', () => {
+  const isWin = process.platform === 'win32';
   const isLinux = process.platform === 'linux';
-  const expectBinaries = process.env.NTT_EXPECT_PLATFORM_BINARIES !== '0' && isLinux;
+  const isSupportedHost = isLinux || isWin;
+  const expectBinaries = process.env.NTT_EXPECT_PLATFORM_BINARIES !== '0' && isSupportedHost;
   const maybeTest = expectBinaries ? test : test.skip;
+  const binFolder = isWin ? 'windows' : 'linux';
+  const hruftBin = path.join(root, 'bin', binFolder, isWin ? 'hruft.exe' : 'hruft');
+  const iperfBin = path.join(root, 'bin', binFolder, isWin ? 'iperf2.exe' : 'iperf2');
+
+  const killChild = (child) => {
+    try {
+      if (isWin) child.kill();
+      else child.kill('SIGKILL');
+    } catch (_) {}
+  };
 
   maybeTest('HRUFT 二进制可执行，用法里列出 --fast-start，版本为 4.1.0', done => {
-    const bin = path.join(root, 'bin', 'linux', 'hruft');
-    if (!fs.existsSync(bin)) return done(new Error('缺少随包 Linux HRUFT 二进制'));
-    fs.chmodSync(bin, 0o755);
-    const child = spawn(bin, [], {stdio: ['ignore', 'pipe', 'pipe']});
+    if (!fs.existsSync(hruftBin)) return done(new Error(`缺少随包 HRUFT 二进制: ${hruftBin}`));
+    if (!isWin) fs.chmodSync(hruftBin, 0o755);
+    const child = spawn(hruftBin, [], {
+      stdio: ['ignore', 'pipe', 'pipe'],
+      cwd: path.dirname(hruftBin),
+      windowsHide: true
+    });
     let out = '';
     child.stdout.on('data', d => out += d);
     child.stderr.on('data', d => out += d);
@@ -125,13 +225,16 @@ describe('随包二进制可用性（平台感知，二进制缺失时显式 ski
   }, 10000);
 
   maybeTest('HRUFT 二进制真正接受 --fast-start（不是只测参数数组）', done => {
-    const bin = path.join(root, 'bin', 'linux', 'hruft');
-    if (!fs.existsSync(bin)) return done(new Error('缺少随包 Linux HRUFT 二进制'));
+    if (!fs.existsSync(hruftBin)) return done(new Error(`缺少随包 HRUFT 二进制: ${hruftBin}`));
     const payload = path.join(os.tmpdir(), 'ntt-faststart-probe.bin');
     fs.writeFileSync(payload, 'x');
     // 连一个没人监听的端口：参数被接受时进入连接流程并超时/拒绝；
     // 参数不被接受时立刻打印 "Unknown option" 并退出码非 0。
-    const child = spawn(bin, ['send', '127.0.0.1', '45997', payload, '--fast-start'], {stdio: ['ignore', 'pipe', 'pipe']});
+    const child = spawn(hruftBin, ['send', '127.0.0.1', '45997', payload, '--fast-start'], {
+      stdio: ['ignore', 'pipe', 'pipe'],
+      cwd: path.dirname(hruftBin),
+      windowsHide: true
+    });
     let out = '';
     child.stdout.on('data', d => out += d);
     child.stderr.on('data', d => out += d);
@@ -144,47 +247,88 @@ describe('随包二进制可用性（平台感知，二进制缺失时显式 ski
     child.on('error', done);
   }, 15000);
 
-  maybeTest('Linux iPerf2 二进制可执行并报告版本', done => {
-    const bin = path.join(root, 'bin', 'linux', 'iperf2');
-    if (!fs.existsSync(bin)) return done(new Error('缺少随包 Linux iPerf2 二进制'));
-    fs.chmodSync(bin, 0o755);
-    const child = spawn(bin, ['--version'], {stdio: ['ignore', 'pipe', 'pipe']});
+  maybeTest('当前平台 iPerf2 二进制可执行并报告版本 2.x', done => {
+    if (!fs.existsSync(iperfBin)) return done(new Error(`缺少随包 iPerf2 二进制: ${iperfBin}`));
+    if (!isWin) fs.chmodSync(iperfBin, 0o755);
+    const child = spawn(iperfBin, ['--version'], {
+      stdio: ['ignore', 'pipe', 'pipe'],
+      cwd: path.dirname(iperfBin),
+      windowsHide: true
+    });
     let out = '';
     child.stdout.on('data', d => out += d);
     child.stderr.on('data', d => out += d);
-    child.on('close', () => { expect(out).toMatch(/iperf version 2/); done(); });
+    child.on('close', (code) => {
+      expect(code).toBe(0);
+      expect(out).toMatch(/iperf version 2/);
+      done();
+    });
     child.on('error', done);
   }, 10000);
 
   maybeTest('iPerf2 本机服务端/客户端真实跑一轮并解析出速率', done => {
-    const bin = path.join(root, 'bin', 'linux', 'iperf2');
-    if (!fs.existsSync(bin)) return done(new Error('缺少随包 Linux iPerf2 二进制'));
+    if (!fs.existsSync(iperfBin)) return done(new Error(`缺少随包 iPerf2 二进制: ${iperfBin}`));
     const port = 45203;
-    const server = spawn(bin, c.iperfServerArgs(port, 'tcp', 'iperf2'), {stdio: 'ignore'});
+    const server = spawn(iperfBin, c.iperfServerArgs(port, 'tcp', 'iperf2', { bindAddress: '127.0.0.1' }), {
+      stdio: ['ignore', 'pipe', 'pipe'],
+      cwd: path.dirname(iperfBin),
+      windowsHide: true
+    });
     server.unref();
-    let clientOut = '';
-    setTimeout(() => {
-      const client = spawn(bin, c.iperfClientArgs({
+    let serverOut = '';
+    let clientStarted = false;
+    let finished = false;
+    const finish = (err) => {
+      if (finished) return;
+      finished = true;
+      clearTimeout(fallbackTimer);
+      killChild(server);
+      done(err);
+    };
+
+    const runClient = () => {
+      if (clientStarted || finished) return;
+      clientStarted = true;
+      let clientOut = '';
+      const client = spawn(iperfBin, c.iperfClientArgs({
         ip: '127.0.0.1', port, protocol: 'tcp', duration: 1, version: 'iperf2'
-      }), {stdio: ['ignore', 'pipe', 'pipe']});
+      }), {
+        stdio: ['ignore', 'pipe', 'pipe'],
+        cwd: path.dirname(iperfBin),
+        windowsHide: true
+      });
       client.stdout.on('data', d => clientOut += d);
       client.stderr.on('data', d => clientOut += d);
-      client.on('close', () => {
-        server.kill('SIGKILL');
-        const speeds = clientOut.split('\n').map(l => c.parseIperfLine(l).speed).filter(v => v !== null);
-        expect(speeds.length).toBeGreaterThan(0);
-        expect(speeds.some(v => v > 0)).toBe(true);
-        done();
+      client.on('close', (code) => {
+        try {
+          expect(code).toBe(0);
+          const speeds = clientOut.split(/\r?\n/).map(l => c.parseIperfLine(l).speed).filter(v => v !== null);
+          expect(speeds.length).toBeGreaterThan(0);
+          expect(speeds.some(v => v > 0)).toBe(true);
+          finish();
+        } catch (err) {
+          finish(err);
+        }
       });
-      client.on('error', e => { server.kill('SIGKILL'); done(e); });
-    }, 300);
-    server.on('error', done);
+      client.on('error', finish);
+    };
+
+    server.stdout.on('data', d => {
+      serverOut += d.toString();
+      if (/Server listening/i.test(serverOut)) runClient();
+    });
+    server.stderr.on('data', d => { serverOut += d.toString(); });
+    server.on('error', finish);
+    server.on('close', (code) => {
+      if (!clientStarted && !finished) {
+        finish(new Error(`iPerf2 服务端启动前即退出 (code=${code}): ${serverOut}`));
+      }
+    });
+    const fallbackTimer = setTimeout(runClient, 450);
   }, 20000);
 
-  // Windows exe 只在有 wine 的 Linux 构建机上验证；CI 的 Windows runner
-  // 不需要 wine，靠上面的 GitHub Actions 打包流程覆盖。
-  // wine 不可用（如 CI 的 ubuntu-latest）时整个测试跳过，而不是报失败
-  const wineAvailable = spawnSync('which', ['wine'], {encoding: 'utf8'}).status === 0;
+  // Windows exe 在有 wine 的 Linux 构建机上也可额外验证；CI 的 Windows runner 直接原生跑上面的真机测试
+  const wineAvailable = isLinux && spawnSync('which', ['wine'], {encoding: 'utf8'}).status === 0;
   const wineTest = wineAvailable ? test : test.skip;
   wineTest('Windows HRUFT exe 在 wine 下能启动并接受 --fast-start', done => {
     const exe = path.join(root, 'bin', 'windows', 'hruft.exe');

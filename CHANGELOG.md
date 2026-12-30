@@ -1,5 +1,15 @@
 # 更新日志 (Changelog)
 
+## v1.7.3 (2026-12-30)
+
+### Windows iPerf2 服务端启动失败根治与跨平台二进制自检加固
+- **Windows 随包 `bin/windows/iperf2.exe` 彻底重建**：原随包 `iperf2.exe` 为 2016 年 Cygwin 2.0.9 构建，动态依赖 `cygwin1.dll`、`cyggcc_s-seh-1.dll`、`cygstdc++-6.dll` 且未随包附带，导致 Windows 上启动服务端/客户端直接因 `0xC0000135 (STATUS_DLL_NOT_FOUND)` 崩溃。现已基于 **iperf 2.2.1** 源码使用 `x86_64-w64-mingw32` 全静态链接（`-static -static-libgcc -static-libstdc++`）重新交叉编译为原生 64 位独立可执行文件，仅依赖 Windows 系统自带 DLL（`KERNEL32.dll` / `WS2_32.dll` / `ADVAPI32.dll` / `msvcrt.dll`），零外部 DLL 依赖，并针对 Windows 管道输出禁用 stdout/stderr 缓冲以实时回传监听与速率日志。
+- **移除 Windows 环境自检跳过盲区 (`lib/main/runtime.js`)**：取消 `diagnoseIperf()` 与 `getEnvironmentHealth()` 在 Windows 上跳过真实二进制探测的逻辑，统一以二进制所在目录为 `cwd` 执行探测；在 Windows 上同样支持系统 `PATH`（`where iperf / iperf2`）自动回退；同步修复 `scripts/download-binaries.js` 不再下载缺失 DLL 的旧 Cygwin 压缩包。
+- **Windows NTSTATUS 缺 DLL 精准诊断与服务端启动加固 (`lib/core.js` / `lib/main/throughput.js`)**：新增 `formatNativeExitCode()` 准确翻译 `0xC0000135 (STATUS_DLL_NOT_FOUND)` / `0xC000007B` / `0xC0000142` / `0xC0000005` 等 Windows 致命退出码；`startServer` / `runClientOnce` 统一传递二进制所在目录作为 `cwd`；服务端收到 `Server listening` 日志即刻完成就绪判定（并将兜底等待调整为 450ms 且复核进程存活），启动异常或非法绑定地址绝不假报成功。
+- **Windows CI 真实二进制测试与跨平台 PE 依赖审计 (`tests/` / `.github/workflows/`)**：在 `Tests` 与 `Release` 工作流中将 `windows-latest` 的 `NTT_EXPECT_PLATFORM_BINARIES` 全面开启为 `'1'`，确保每次提交与发版前都在真实 Windows 环境中完整运行 `iperf2.exe` 服务端/客户端、双向/多流、并发压测与 `hruft.exe` 批量传输；同时新增跨平台 PE 导入表静态审计测试，从根源杜绝任何外部 DLL 缺失回归。
+
+---
+
 ## v1.7.2 (2026-12-30)
 
 ### 测速统计、自动化验收与诊断准确性修复（四轮复审全部关闭）

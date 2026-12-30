@@ -50,11 +50,13 @@ describe('transfer.js HRUFT 多行 JSON 与 TCP 队列/完整性回归', () => {
 
   function createMockTransfer() {
     const events = [];
+    const isWin = process.platform === 'win32';
+    const hruftPath = path.resolve(__dirname, '..', 'bin', isWin ? 'windows' : 'linux', isWin ? 'hruft.exe' : 'hruft');
     const ctx = {
-      isWin: false,
+      isWin,
       safeSend: (ch, data) => events.push({ ch, data }),
       decodeOutput: (buf) => buf.toString('utf8'),
-      getHruftPath: () => ({ path: path.resolve(__dirname, '..', 'bin', 'linux', 'hruft'), command: 'hruft' })
+      getHruftPath: () => ({ path: hruftPath, command: isWin ? 'hruft.exe' : 'hruft' })
     };
     return { mod: createTransferModule(ctx), events };
   }
@@ -160,8 +162,9 @@ describe('transfer.js HRUFT 多行 JSON 与 TCP 队列/完整性回归', () => {
     expect(fs.readdirSync(saveDir).filter(f => f.endsWith('.part'))).toHaveLength(0);
   }, 10000);
 
-  const linuxHruft = path.resolve(__dirname, '..', 'bin', 'linux', 'hruft');
-  const hruftTest = (process.platform === 'linux' && fs.existsSync(linuxHruft)) ? test : test.skip;
+  const isWinPlatform = process.platform === 'win32';
+  const platformHruft = path.resolve(__dirname, '..', 'bin', isWinPlatform ? 'windows' : 'linux', isWinPlatform ? 'hruft.exe' : 'hruft');
+  const hruftTest = ((process.platform === 'linux' || isWinPlatform) && fs.existsSync(platformHruft)) ? test : test.skip;
   hruftTest('真实 HRUFT 4.1.0 回环连续批量收发 2 个文件并校验 BLAKE3 与 savedPath', async () => {
     const saveDir = path.join(tmpDir, 'hruft-recv-batch');
     fs.mkdirSync(saveDir, { recursive: true });
@@ -498,13 +501,14 @@ describe('v1.6.0 P0 阻塞问题专项回归证明 (P0-①②③⑤)', () => {
     expect(hist[0].ok).toBe(false);
   }, 10000);
 
-  test('P0-⑤ runtime.diagnoseIperf 与 getEnvironmentHealth 在 Linux 上校验内置二进制真实可运行', () => {
+  test('P0-⑤ runtime.diagnoseIperf 与 getEnvironmentHealth 在 Linux/Windows 上真实校验内置二进制可运行', () => {
     const rt = createRuntime({ app: { isPackaged: false }, mainWindowRef: { current: null } });
     const health = rt.getEnvironmentHealth();
     expect(health.platform).toBe(process.platform);
-    if (process.platform === 'linux') {
+    if (process.platform === 'linux' || process.platform === 'win32') {
       expect(health.iperf.ok).toBe(true);
       expect(health.iperf.path).toBeTruthy();
+      expect(health.iperf.versionText).toMatch(/iperf version 2/i);
       expect(health.hruft.ok).toBe(true);
     }
   });
@@ -1030,16 +1034,18 @@ describe('v1.7.1 三轮复审 P0/P1 修复与故障注入回归矩阵', () => {
     expect(String(res.bodyTruncateReason || '')).toContain('2 MiB');
   }, 10000);
 
-  const linuxIperf = path.resolve(__dirname, '..', 'bin', 'linux', 'iperf2');
-  const iperfTest = (process.platform === 'linux' && fs.existsSync(linuxIperf)) ? test : test.skip;
+  const isWinPlat = process.platform === 'win32';
+  const platformIperfV171 = path.resolve(__dirname, '..', 'bin', isWinPlat ? 'windows' : 'linux', isWinPlat ? 'iperf2.exe' : 'iperf2');
+  const iperfTest = ((process.platform === 'linux' || isWinPlat) && fs.existsSync(platformIperfV171)) ? test : test.skip;
   iperfTest('P1-2 「全部停止」可立即终止后台自动化 (emitUi:false) iPerf，且正常压测正确区分样本与官方汇总', async () => {
     const events = [];
     const rt = createRuntime({ app: { isPackaged: false }, mainWindowRef: { current: null } });
     const tp = createThroughputModule({
-      isWin: false,
+      isWin: rt.isWin,
       safeSend: (ch, data) => events.push({ ch, data }),
-      decodeOutput: b => b.toString('utf8'),
+      decodeOutput: rt.decodeOutput,
       getIperfPath: rt.getIperfPath,
+      diagnoseIperf: rt.diagnoseIperf,
       registerTask: rt.registerTask
     });
 
@@ -1125,16 +1131,18 @@ describe('v1.7.2 四轮复审专项回归矩阵 (P0-1 / P0-2 / P1-1 / P1-2 / P1-
     try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch (_) {}
   });
 
-  const linuxIperf = path.resolve(__dirname, '..', 'bin', 'linux', 'iperf2');
-  const iperfTest = (process.platform === 'linux' && fs.existsSync(linuxIperf)) ? test : test.skip;
+  const isWinPlat172 = process.platform === 'win32';
+  const platformIperf172 = path.resolve(__dirname, '..', 'bin', isWinPlat172 ? 'windows' : 'linux', isWinPlat172 ? 'iperf2.exe' : 'iperf2');
+  const iperfTest = ((process.platform === 'linux' || isWinPlat172) && fs.existsSync(platformIperf172)) ? test : test.skip;
 
   iperfTest('P0-1 双向 iPerf 反向端口冲突失败必须判 FAIL；使用独立 -L 端口双向并行成功返回完整 TX 与 RX 聚合', async () => {
     const rt = createRuntime({ app: { isPackaged: false }, mainWindowRef: { current: null } });
     const tp = createThroughputModule({
-      isWin: false,
+      isWin: rt.isWin,
       safeSend: () => {},
-      decodeOutput: b => b.toString('utf8'),
+      decodeOutput: rt.decodeOutput,
       getIperfPath: rt.getIperfPath,
+      diagnoseIperf: rt.diagnoseIperf,
       registerTask: rt.registerTask
     });
 
@@ -1142,7 +1150,7 @@ describe('v1.7.2 四轮复审专项回归矩阵 (P0-1 / P0-2 / P1-1 / P1-2 / P1-
     await tp.startServer({ port: srvPort, protocol: 'tcp', version: 'iperf2', bindAddress: '127.0.0.1' });
     await new Promise(r => setTimeout(r, 250));
 
-    // Case A: 回环不指定 -L，反向监听同端口触发 Address already in use，即使退出码 0 也必须判 FAIL
+    // Case A: 回环不指定 -L，反向监听同端口触发冲突或无法建立反向连接，即使退出码 0 也必须判 FAIL
     const failRes = await tp.runClientOnce({
       ip: '127.0.0.1', port: srvPort, protocol: 'tcp', duration: 2, bidirMode: 'dual', version: 'iperf2'
     }, { emitUi: false });
@@ -1180,10 +1188,11 @@ describe('v1.7.2 四轮复审专项回归矩阵 (P0-1 / P0-2 / P1-1 / P1-2 / P1-
     const events = [];
     const rt = createRuntime({ app: { isPackaged: false }, mainWindowRef: { current: null } });
     const tp = createThroughputModule({
-      isWin: false,
+      isWin: rt.isWin,
       safeSend: (ch, data) => events.push({ ch, data }),
-      decodeOutput: b => b.toString('utf8'),
+      decodeOutput: rt.decodeOutput,
       getIperfPath: rt.getIperfPath,
+      diagnoseIperf: rt.diagnoseIperf,
       registerTask: rt.registerTask
     });
 
@@ -1222,10 +1231,11 @@ describe('v1.7.2 四轮复审专项回归矩阵 (P0-1 / P0-2 / P1-1 / P1-2 / P1-
   iperfTest('P1-2 多流 TX 汇总统计优先使用官方 SUM，绝不退化为最后一条单流速率', async () => {
     const rt = createRuntime({ app: { isPackaged: false }, mainWindowRef: { current: null } });
     const tp = createThroughputModule({
-      isWin: false,
+      isWin: rt.isWin,
       safeSend: () => {},
-      decodeOutput: b => b.toString('utf8'),
+      decodeOutput: rt.decodeOutput,
       getIperfPath: rt.getIperfPath,
+      diagnoseIperf: rt.diagnoseIperf,
       registerTask: rt.registerTask
     });
 
@@ -1443,6 +1453,79 @@ describe('v1.7.2 四轮复审专项回归矩阵 (P0-1 / P0-2 / P1-1 / P1-2 / P1-
     await new Promise(r => loopSrv.close(r));
   }, 10000);
 });
+
+describe('v1.7.3 Windows/跨平台 iPerf2 服务端启动与 NTSTATUS 诊断回归', () => {
+  const { createThroughputModule } = require('../lib/main/throughput');
+
+  test('formatNativeExitCode 准确识别 Windows 缺 DLL (0xC0000135) 等 NTSTATUS 退出码（含无符号与有符号形式）', () => {
+    expect(core.formatNativeExitCode(0xC0000135)).toContain('0xC0000135');
+    expect(core.formatNativeExitCode(-1073741515)).toContain('0xC0000135');
+    expect(core.formatNativeExitCode(-1073741515)).toContain('DLL');
+    expect(core.formatNativeExitCode(0xC000007B)).toContain('0xC000007B');
+    expect(core.formatNativeExitCode(0xC0000142)).toContain('0xC0000142');
+    expect(core.formatNativeExitCode(0xC0000005)).toContain('0xC0000005');
+    expect(core.formatNativeExitCode(1)).toBe('退出码 1');
+    expect(core.formatNativeExitCode(0)).toBe('');
+  });
+
+  const isWinPlat173 = process.platform === 'win32';
+  const platformIperf173 = path.resolve(__dirname, '..', 'bin', isWinPlat173 ? 'windows' : 'linux', isWinPlat173 ? 'iperf2.exe' : 'iperf2');
+  const iperfTest173 = ((process.platform === 'linux' || isWinPlat173) && fs.existsSync(platformIperf173)) ? test : test.skip;
+
+  iperfTest173('startServer 真实启动 TCP 与 UDP iPerf2 服务端、接收客户端测速，并正确处理无效绑定地址失败', async () => {
+    const events = [];
+    const rt = createRuntime({ app: { isPackaged: false }, mainWindowRef: { current: null } });
+    const tp = createThroughputModule({
+      isWin: rt.isWin,
+      safeSend: (ch, data) => events.push({ ch, data }),
+      decodeOutput: rt.decodeOutput,
+      getIperfPath: rt.getIperfPath,
+      diagnoseIperf: rt.diagnoseIperf,
+      registerTask: rt.registerTask
+    });
+
+    try {
+      // 1. TCP 服务端启动 -> 客户端真实压测 -> 手动停止
+      const tcpPort = 45601;
+      const tcpMsg = await tp.startServer({ port: tcpPort, protocol: 'tcp', version: 'iperf2', bindAddress: '127.0.0.1' });
+      expect(tcpMsg).toContain('✅');
+      expect(tcpMsg).toContain(String(tcpPort));
+      expect(events.some(e => e.ch === 'tp-server-status' && e.data.running === true && e.data.status === 'running')).toBe(true);
+
+      const tcpClientRes = await tp.runClientOnce({
+        ip: '127.0.0.1', port: tcpPort, protocol: 'tcp', duration: 1, version: 'iperf2'
+      }, { emitUi: false });
+      expect(tcpClientRes.ok).toBe(true);
+      expect(tcpClientRes.avgMbps).toBeGreaterThan(0);
+
+      tp.stopServer();
+      expect(events.some(e => e.ch === 'tp-server-status' && e.data.running === false && e.data.status === 'stopped')).toBe(true);
+
+      // 2. UDP 服务端启动 -> UDP 客户端真实压测
+      const udpPort = 45602;
+      const udpMsg = await tp.startServer({ port: udpPort, protocol: 'udp', version: 'iperf2', bindAddress: '127.0.0.1' });
+      expect(udpMsg).toContain('✅');
+      expect(udpMsg).toContain('UDP');
+
+      const udpClientRes = await tp.runClientOnce({
+        ip: '127.0.0.1', port: udpPort, protocol: 'udp', bandwidth: 10, duration: 1, version: 'iperf2'
+      }, { emitUi: false });
+      expect(udpClientRes.ok).toBe(true);
+      expect(udpClientRes.avgMbps).toBeGreaterThan(0);
+      tp.stopServer();
+
+      // 3. 绑定不可分配地址 -> 服务端必须立即明确报失败，绝不假成功
+      events.length = 0;
+      const badMsg = await tp.startServer({ port: 45603, protocol: 'tcp', version: 'iperf2', bindAddress: '203.0.113.254' });
+      expect(badMsg).toContain('❌');
+      expect(events.some(e => e.ch === 'tp-server-status' && e.data.running === false && e.data.status === 'failed')).toBe(true);
+    } finally {
+      tp.cleanup();
+      await new Promise(r => setTimeout(r, 250));
+    }
+  }, 25000);
+});
+
 
 
 

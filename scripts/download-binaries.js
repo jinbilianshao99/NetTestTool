@@ -7,8 +7,6 @@
  */
 const fs = require('fs');
 const path = require('path');
-const https = require('https');
-const http = require('http');
 const { execFileSync } = require('child_process');
 const root = path.resolve(__dirname, '..');
 
@@ -24,31 +22,6 @@ fs.mkdirSync(outDir, { recursive: true });
 if (fs.existsSync(outFile)) {
   console.log(`✅ 已存在: ${path.relative(root, outFile)}`);
   process.exit(0);
-}
-
-function download(url, dest, redirects) {
-  redirects = redirects || 0;
-  if (redirects > 5) return Promise.reject(new Error('重定向次数过多'));
-  return new Promise((resolve, reject) => {
-    const lib = url.startsWith('https:') ? https : http;
-    const req = lib.get(url, res => {
-      if ([301, 302, 303, 307, 308].includes(res.statusCode)) {
-        res.resume();
-        const next = new URL(res.headers.location, url).toString();
-        return download(next, dest, redirects + 1).then(resolve, reject);
-      }
-      if (res.statusCode !== 200) {
-        res.resume();
-        return reject(new Error('HTTP ' + res.statusCode));
-      }
-      const file = fs.createWriteStream(dest);
-      res.pipe(file);
-      file.on('finish', () => file.close(resolve));
-      file.on('error', reject);
-    });
-    req.on('error', e => { try { fs.unlinkSync(dest); } catch (_) {} reject(e); });
-    req.setTimeout(30000, () => req.destroy(new Error('下载超时')));
-  });
 }
 
 async function main() {
@@ -73,30 +46,20 @@ async function main() {
     process.exit(1);
   }
 
-  const url = 'https://iperf.fr/download/windows/iperf-2.0.9-win64.zip';
-  const zip = path.join(root, 'temp', 'iperf2.zip');
-  fs.mkdirSync(path.dirname(zip), { recursive: true });
-  try {
-    console.log('📥 下载 ' + url);
-    await download(url, zip);
-    const tmp = path.join(root, 'temp', 'iperf2-extract');
-    fs.rmSync(tmp, { recursive: true, force: true });
-    execFileSync('7z', ['x', '-y', '-o' + tmp, zip], { stdio: 'pipe' });
-    const found = [];
-    (function walk(d) {
-      for (const e of fs.readdirSync(d, { withFileTypes: true })) {
-        const f = path.join(d, e.name);
-        if (e.isDirectory()) walk(f);
-        else if (/iperf2?\.exe$/i.test(e.name)) found.push(f);
+  // Windows: 优先检测系统 PATH 中已安装的原生 iperf2 / iperf
+  for (const cmd of ['iperf2', 'iperf']) {
+    try {
+      const bin = execFileSync('where', [cmd], { encoding: 'utf8' }).trim().split(/\r?\n/)[0].trim();
+      if (bin && fs.existsSync(bin)) {
+        fs.copyFileSync(bin, outFile);
+        console.log(`✅ 已复制系统 ${cmd}: ${bin} -> ${path.relative(root, outFile)}`);
+        return;
       }
-    })(tmp);
-    if (!found.length) throw new Error('zip 中未找到 iperf2.exe');
-    fs.copyFileSync(found[0], outFile);
-    console.log('✅ 已安装 ' + path.relative(root, outFile));
-  } catch (e) {
-    console.error('❌ 自动下载失败: ' + e.message);
-    console.error('   请从 https://iperf.fr/iperf-download.php 手动下载并放到 ' + path.relative(root, outFile));
-    process.exit(1);
+    } catch (_) {}
   }
+
+  console.error('❌ 未找到 bin/windows/iperf2.exe（仓库默认已随附零外部 DLL 静态编译的原生 Windows x64 iPerf 2.2.1）');
+  console.error('   如需重新恢复，请执行 git checkout -- bin/windows/iperf2.exe，或将原生静态编译的 iperf2.exe 放置到 ' + path.relative(root, outFile));
+  process.exit(1);
 }
 main();
