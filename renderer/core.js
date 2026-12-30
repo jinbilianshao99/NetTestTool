@@ -40,6 +40,7 @@ const StateManager = {
     transferSending: false,
     socketRunning: false,
     diagSubTab: 'layered',
+    layeredRunning: false,
     portScanning: false,
     traceRunning: false,
     autoRunning: false,
@@ -231,7 +232,7 @@ const UIController = {
         const pingActive = StateManager.isPinging || StateManager.isMultiPinging || StateManager.stabilityRunning;
         const tpActive = StateManager.tpServerRunning || StateManager.tpClientRunning;
         const transferActive = StateManager.transferServerRunning || StateManager.transferSending;
-        const diagActive = StateManager.portScanning || StateManager.traceRunning;
+        const diagActive = StateManager.layeredRunning || StateManager.portScanning || StateManager.traceRunning;
 
         setDot('dot-info', StateManager.nicMonitoring);
         setDot('dot-scan', StateManager.isScanning);
@@ -276,6 +277,7 @@ const UIController = {
             const scanBtn = document.getElementById('btn-scan');
             if (scanBtn) { scanBtn.textContent = '开始扫描'; scanBtn.className = 'btn btn-success'; }
         }
+        StateManager.layeredRunning = false;
         window.PingModule?.setRunning(false);
         window.PingModule?.setMultiRunning(false);
         window.StabilityMonitorModule?.setRunning?.(false);

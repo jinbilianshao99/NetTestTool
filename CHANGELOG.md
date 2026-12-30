@@ -1,5 +1,18 @@
 # 更新日志 (Changelog)
 
+## v1.7.2 (2026-12-30)
+
+### 测速统计、自动化验收与诊断准确性修复（四轮复审全部关闭）
+- **P0-1 双向 iPerf 失败严格判 FAIL (`lib/main/throughput.js` / `lib/core.js`)**：双向模式（`-d` / `-r`）结束时强制验证 `TX` 与 `RX` 双方向均采集到有效速率且无反向监听/绑定致命错误（如 `listener bind failed: Address already in use`）；任一方向缺失或反向建链失败一律判为 `ok: false`、`status: 'failed'` 并给出明确缺失方向与错误原因，不再仅凭退出码 `0` 误判完成。同步支持可选 `-L <listenPort>` 反向监听端口参数。
+- **P0-2 自动化端口关闭验收防假通过 (`lib/main/automation.js` / `lib/main/diagnostics.js`)**：端口验收前先以 `isValidTarget()` 校验目标合法性（非法主机名直接判 `FAIL`）；`probeTcpPortOnce()` 细化区分 `closed (ECONNREFUSED)`、`dns_error`、`unreachable`、`timeout`、`filtered` 与 `invalid_target`；期望端口关闭 (`expectOpen: false`) 时仅真实 `ECONNREFUSED / closed` 满足 `PASS`，其余不确定网络状态一律标记 `UNKNOWN`（`passed: false`），并在自动化结果表与 HTML 报告中显式呈现 `UNKNOWN` 徽标。
+- **P1-1 前台 UI `runId` 与后台 `taskId` 独立隔离 (`lib/main/throughput.js`)**：彻底拆分 `state.clientRunId`（仅前台 `emitUi: true` 使用）与 `state.bgTaskId`（仅后台 `emitUi: false` 使用），解决并发启动后台 1 秒 iPerf 导致前台 2 秒 iPerf 结束状态被过滤、界面卡在运行中的问题。
+- **P1-2 多流按 `streamId` 与方向聚合 (`lib/main/throughput.js` / `lib/core.js`)**：改为按 `txStreams` / `rxStreams` 与 `streamId` 分别存储各流周期样本与最终汇总，单向多流优先取官方 `[SUM]`，双向多流分别按方向汇总并支持按时间桶聚合方向峰值，彻底杜绝最后一条单流覆盖总值；同时将 `seenNonZeroStreamIds` 细化到单流粒度，修正 `-r` 交替模式下第二阶段首秒样本被误判为总汇总的边界问题。
+- **P1-3 「全部停止」完整取消分层诊断 (`lib/main/diagnostics.js` / `renderer/core.js` / `renderer/diagnostics.js`)**：为 `runLayeredDiagnosis()` 建立独立 `AbortController` 并注册至全局任务表，向网关 Ping、DNS、目标 ICMP 与 TCP 探测全链路透传 `AbortSignal`，每步 `await` 均结合中止竞争与状态复检，取消后立即停止后续步骤并返回 `CANCELLED`，同步在侧栏「全部停止」联动展示状态。
+- **P2 HTTP 循环重定向超限判定 (`lib/main/diagnostics.js`)**：修正 `httpCheck()` 重定向循环边界条件，第 5 次跳转后若仍返回 3xx 重定向明确返回 `ok: false` 与 `code: 'REDIRECT_LIMIT'`，不再误判为正常完成；对非法协议跳转目标亦明确返回 `INVALID_REDIRECT_URL`。
+- **专项回归矩阵升级**：新增 7 项单元测试与真实二进制/服务回归用例，总计 **109 项通过用例**（0 失败，0 句柄泄漏）。
+
+---
+
 ## v1.7.1 (2026-12-30)
 
 ### 稳定性与安全缺陷修复（三轮复审全部关闭）

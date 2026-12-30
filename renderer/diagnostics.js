@@ -35,12 +35,36 @@ const DiagnosticsModule = {
         const verdictEl = document.getElementById('layered-verdict');
         const tbody = document.getElementById('layered-steps-list');
         if (!target) { showToast('请输入诊断目标地址', 'warning'); return; }
+        StateManager.layeredRunning = true;
+        UIController.syncGlobalStatus();
         if (btn) { btn.disabled = true; btn.textContent = '诊断中...'; }
         if (tbody) tbody.innerHTML = '<tr><td colspan="3" class="empty-cell">正在逐层检查本机网卡 → 网关 → DNS → 目标连通性...</td></tr>';
         try {
             const res = await window.api.runLayeredDiagnosis({ target, port });
+            const isCancelled = Boolean(res && (res.cancelled || res.status === 'cancelled' || res.verdict === 'CANCELLED'));
+            if (isCancelled) {
+                if (verdictEl) {
+                    verdictEl.style.display = 'block';
+                    verdictEl.className = 'env-banner warn';
+                    verdictEl.textContent = `🛑 ${res.error || '分层诊断已取消 (CANCELLED)'}`;
+                }
+                if (tbody) {
+                    const partial = Array.isArray(res.steps) ? res.steps : [];
+                    tbody.innerHTML = partial.length
+                        ? partial.map(s => `
+                            <tr>
+                                <td class="mono">${escapeHtml(s.layer)}</td>
+                                <td><span class="badge ${s.passed ? 'badge-open' : 'badge-error'}">${s.passed ? '正常' : '异常'}</span></td>
+                                <td class="mono">${escapeHtml(s.detail)}</td>
+                            </tr>
+                        `).join('')
+                        : '<tr><td colspan="3" class="empty-cell">诊断已取消</td></tr>';
+                }
+                return;
+            }
             if (!res || !res.ok) {
                 if (verdictEl) { verdictEl.style.display = 'block'; verdictEl.className = 'env-banner error'; verdictEl.textContent = res?.error || '诊断失败'; }
+                if (tbody) tbody.innerHTML = '<tr><td colspan="3" class="empty-cell">诊断未完成</td></tr>';
                 return;
             }
             if (verdictEl) {
@@ -60,6 +84,8 @@ const DiagnosticsModule = {
         } catch (e) {
             showToast(`诊断出错: ${e.message}`, 'error');
         } finally {
+            StateManager.layeredRunning = false;
+            UIController.syncGlobalStatus();
             if (btn) { btn.disabled = false; btn.textContent = '一键分层诊断'; }
         }
     },
@@ -150,7 +176,15 @@ const DiagnosticsModule = {
             tbody.innerHTML = `<tr><td colspan="4" class="empty-cell">${this.portResults.length ? '没有开放的端口' : (StateManager.portScanning ? '正在探测端口...' : '输入目标与端口表达式后点击「开始探测」')}</td></tr>`;
             return;
         }
-        const statusMap = { open: ['开放', 'badge-open'], closed: ['关闭 (拒绝)', 'badge-closed'], timeout: ['超时', 'badge-timeout'], filtered: ['不可达 / 过滤', 'badge-timeout'] };
+        const statusMap = {
+            open: ['开放', 'badge-open'],
+            closed: ['关闭 (拒绝)', 'badge-closed'],
+            timeout: ['超时', 'badge-timeout'],
+            filtered: ['不可达 / 过滤', 'badge-timeout'],
+            dns_error: ['DNS 失败', 'badge-error'],
+            unreachable: ['主机不可达', 'badge-error'],
+            invalid_target: ['非法目标', 'badge-error']
+        };
         const frag = document.createDocumentFragment();
         list.forEach(item => {
             const [label, cls] = statusMap[item.status] || [item.status, 'badge-neutral'];

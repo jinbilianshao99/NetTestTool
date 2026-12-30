@@ -170,6 +170,10 @@ const ThroughputModule = {
                 if (peakEl) peakEl.textContent = `峰值: ${this.stats.peak.toFixed(2)} Mbps`;
             }
         }
+        if (!s.running && s.status === 'failed') {
+            const errMsg = s.error || (s.summary && s.summary.error);
+            if (errMsg) showToast(errMsg, 'error', 4500);
+        }
     },
 
     renderAvgLabel() {

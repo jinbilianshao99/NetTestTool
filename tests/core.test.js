@@ -838,7 +838,33 @@ describe('v1.6.0 P0 修复与 P1-P3 工具纯函数测试', () => {
     const udpSrv = c.parseIperfLine('[  1] 0.00-2.00 sec  2.50 MBytes  10.5 Mbits/sec   0.042 ms 0/1786 (0%)', { ...ctx, inServerReport: true });
     expect(udpSrv).toMatchObject({ direction: 'rx', isFinalSummary: true, isInterval: false, lossPct: 0 });
   });
+
+  test('v1.7.2 iperfClientArgs 支持可选 -L 反向监听端口，parseIperfLine 按 streamId 独立追踪周期样本，HTML 报告渲染 UNKNOWN', () => {
+    expect(c.iperfClientArgs({
+      ip: '127.0.0.1', port: 5201, protocol: 'tcp', duration: 2,
+      version: 'iperf2', bidirMode: 'dual', listenPort: 5209
+    })).toEqual(['-c', '127.0.0.1', '-p', '5201', '-t', '2', '-i', '1', '-d', '-L', '5209']);
+
+    // tradeoff (-r) 场景：流 1 已出现 1.00-2.00 后，流 2 首个 0.00-1.00 样本仍应识别为周期样本而非最终汇总
+    const seen = new Set(['1']);
+    const rxFirst = c.parseIperfLine('[  2] 0.00-1.00 sec  2.50 GBytes  21.5 Gbits/sec', {
+      txStreamIds: new Set(['1']),
+      rxStreamIds: new Set(['2']),
+      seenNonZeroStreamIds: seen,
+      intervalSec: 1
+    });
+    expect(rxFirst).toMatchObject({ streamId: '2', direction: 'rx', isInterval: true, isFinalSummary: false });
+
+    const htmlUnknown = c.generateHtmlReport({
+      title: '端口关闭验收',
+      passed: false,
+      steps: [{ name: '端口关闭检查', target: '10.0.0.9:80', summary: '超时', passed: false, status: 'unknown', verdict: 'UNKNOWN' }]
+    });
+    expect(htmlUnknown).toContain('UNKNOWN');
+    expect(htmlUnknown).toContain('未通过 (FAIL)');
+  });
 });
+
 
 
 

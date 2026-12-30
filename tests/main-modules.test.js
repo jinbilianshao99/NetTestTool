@@ -1113,4 +1113,336 @@ describe('v1.7.1 三轮复审 P0/P1 修复与故障注入回归矩阵', () => {
   }, 10000);
 });
 
+describe('v1.7.2 四轮复审专项回归矩阵 (P0-1 / P0-2 / P1-1 / P1-2 / P1-3 / P2)', () => {
+  const http = require('http');
+  const { createStorageModule } = require('../lib/main/storage');
+  const { createDiagnosticsModule } = require('../lib/main/diagnostics');
+  const { createAutomationModule } = require('../lib/main/automation');
+  const { createThroughputModule } = require('../lib/main/throughput');
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ntt-v172-'));
+  afterAll(() => {
+    try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch (_) {}
+  });
+
+  const linuxIperf = path.resolve(__dirname, '..', 'bin', 'linux', 'iperf2');
+  const iperfTest = (process.platform === 'linux' && fs.existsSync(linuxIperf)) ? test : test.skip;
+
+  iperfTest('P0-1 双向 iPerf 反向端口冲突失败必须判 FAIL；使用独立 -L 端口双向并行成功返回完整 TX 与 RX 聚合', async () => {
+    const rt = createRuntime({ app: { isPackaged: false }, mainWindowRef: { current: null } });
+    const tp = createThroughputModule({
+      isWin: false,
+      safeSend: () => {},
+      decodeOutput: b => b.toString('utf8'),
+      getIperfPath: rt.getIperfPath,
+      registerTask: rt.registerTask
+    });
+
+    const srvPort = 45501;
+    await tp.startServer({ port: srvPort, protocol: 'tcp', version: 'iperf2', bindAddress: '127.0.0.1' });
+    await new Promise(r => setTimeout(r, 250));
+
+    // Case A: 回环不指定 -L，反向监听同端口触发 Address already in use，即使退出码 0 也必须判 FAIL
+    const failRes = await tp.runClientOnce({
+      ip: '127.0.0.1', port: srvPort, protocol: 'tcp', duration: 2, bidirMode: 'dual', version: 'iperf2'
+    }, { emitUi: false });
+
+    expect(failRes.ok).toBe(false);
+    expect(failRes.status).toBe('failed');
+    expect(failRes.rxAvgMbps).toBeNull();
+    expect(failRes.missingDirections).toContain('RX');
+    expect(String(failRes.error || '')).toContain('双向测试失败');
+
+    // Case B: 指定独立反向监听端口 -L + 2 并行流双向，TX 与 RX 必须全部有效且各自按双流聚合
+    const okRes = await tp.runClientOnce({
+      ip: '127.0.0.1', port: srvPort, protocol: 'tcp', duration: 2, parallel: 2, bidirMode: 'dual', listenPort: 45502, version: 'iperf2'
+    }, { emitUi: false });
+
+    tp.cleanup();
+    await new Promise(r => setTimeout(r, 350));
+
+    expect(okRes.ok).toBe(true);
+    expect(okRes.status).toBe('completed');
+    expect(okRes.txAvgMbps).toBeGreaterThan(0);
+    expect(okRes.rxAvgMbps).toBeGreaterThan(0);
+    expect(okRes.txStreamCount).toBe(2);
+    expect(okRes.rxStreamCount).toBe(2);
+    expect(okRes.missingDirections).toHaveLength(0);
+    if (okRes.sumAvgMbps) {
+      // TX + RX 应与双向总 SUM 在合理误差内一致（防止单流覆盖）
+      const ratio = (okRes.txAvgMbps + okRes.rxAvgMbps) / okRes.sumAvgMbps;
+      expect(ratio).toBeGreaterThan(0.8);
+      expect(ratio).toBeLessThan(1.2);
+    }
+  }, 25000);
+
+  iperfTest('P1-1 后台 1 秒 iPerf 与前台 2 秒 UI iPerf 并发运行，绝不卡死前台 UI 状态', async () => {
+    const events = [];
+    const rt = createRuntime({ app: { isPackaged: false }, mainWindowRef: { current: null } });
+    const tp = createThroughputModule({
+      isWin: false,
+      safeSend: (ch, data) => events.push({ ch, data }),
+      decodeOutput: b => b.toString('utf8'),
+      getIperfPath: rt.getIperfPath,
+      registerTask: rt.registerTask
+    });
+
+    const srvPort = 45505;
+    await tp.startServer({ port: srvPort, protocol: 'tcp', version: 'iperf2', bindAddress: '127.0.0.1' });
+    await new Promise(r => setTimeout(r, 250));
+
+    // 启动前台 2 秒测速，150ms 后并发启动后台 1 秒测速
+    const fgPromise = tp.runClientOnce({
+      ip: '127.0.0.1', port: srvPort, protocol: 'tcp', duration: 2, version: 'iperf2'
+    }, { emitUi: true });
+
+    await new Promise(r => setTimeout(r, 150));
+    const bgPromise = tp.runClientOnce({
+      ip: '127.0.0.1', port: srvPort, protocol: 'tcp', duration: 1, version: 'iperf2'
+    }, { emitUi: false });
+
+    const [fgRes, bgRes] = await Promise.all([fgPromise, bgPromise]);
+    tp.cleanup();
+    await new Promise(r => setTimeout(r, 350));
+
+    expect(fgRes.ok).toBe(true);
+    expect(bgRes.ok).toBe(true);
+    expect(fgRes.taskId).toMatch(/^ui-/);
+    expect(bgRes.taskId).toMatch(/^bg-/);
+
+    const statusEvents = events.filter(e => e.ch === 'tp-client-status').map(e => e.data);
+    const startEv = statusEvents.find(s => s.running === true);
+    const endEv = statusEvents.find(s => s.running === false && s.runId === startEv.runId);
+    expect(startEv).toBeDefined();
+    expect(endEv).toBeDefined();
+    expect(endEv.status).toBe('completed');
+    expect(endEv.summary.ok).toBe(true);
+  }, 20000);
+
+  iperfTest('P1-2 多流 TX 汇总统计优先使用官方 SUM，绝不退化为最后一条单流速率', async () => {
+    const rt = createRuntime({ app: { isPackaged: false }, mainWindowRef: { current: null } });
+    const tp = createThroughputModule({
+      isWin: false,
+      safeSend: () => {},
+      decodeOutput: b => b.toString('utf8'),
+      getIperfPath: rt.getIperfPath,
+      registerTask: rt.registerTask
+    });
+
+    const srvPort = 45506;
+    await tp.startServer({ port: srvPort, protocol: 'tcp', version: 'iperf2', bindAddress: '127.0.0.1' });
+    await new Promise(r => setTimeout(r, 250));
+
+    const res = await tp.runClientOnce({
+      ip: '127.0.0.1', port: srvPort, protocol: 'tcp', duration: 2, parallel: 2, version: 'iperf2'
+    }, { emitUi: false });
+
+    tp.cleanup();
+    await new Promise(r => setTimeout(r, 350));
+
+    expect(res.ok).toBe(true);
+    expect(res.txStreamCount).toBe(2);
+    expect(res.sumAvgMbps).toBeGreaterThan(0);
+    // 单向多流：txAvgMbps 必须严格等于官方汇总 sumAvgMbps，而不是最后一条流的值
+    expect(res.txAvgMbps).toBe(res.sumAvgMbps);
+    expect(res.avgMbps).toBe(res.sumAvgMbps);
+    expect(res.txPeakMbps).toBeGreaterThan(0);
+  }, 20000);
+
+  test('P0-2 自动化端口关闭验收：非法主机名判 FAIL，超时/过滤/DNS 失败判 UNKNOWN（绝不假 PASS），仅真实 ECONNREFUSED 判 PASS', async () => {
+    const rt = createRuntime({ app: { isPackaged: false }, mainWindowRef: { current: null } });
+    const storage = createStorageModule({ dataDir: path.join(tmpDir, 'auto-p02-v172') });
+    const realDiag = createDiagnosticsModule({
+      safeSend: () => {},
+      decodeOutput: b => b.toString('utf8'),
+      runWithConcurrency: rt.runWithConcurrency,
+      registerTask: rt.registerTask
+    });
+
+    // 准备本机真实关闭端口与真实开放端口
+    const openSrv = net.createServer();
+    await new Promise(r => openSrv.listen(0, '127.0.0.1', r));
+    const openPort = openSrv.address().port;
+
+    const tempSrv = net.createServer();
+    await new Promise(r => tempSrv.listen(0, '127.0.0.1', r));
+    const closedPort = tempSrv.address().port;
+    await new Promise(r => tempSrv.close(r));
+
+    const autoReal = createAutomationModule({
+      safeSend: () => {},
+      pingModule: {},
+      diagnosticsModule: realDiag,
+      throughputModule: {},
+      storage,
+      registerTask: rt.registerTask
+    });
+
+    // 1. 非法目标 'invalid hostname !' 期望关闭 -> 必为 FAIL，绝不能假通过
+    const invalidRes = await autoReal.runSuite({
+      name: '非法主机关闭验收',
+      repeat: 1,
+      steps: [{ name: '非法主机端口关闭', type: 'port', target: 'invalid hostname !', port: 80, expectOpen: false }]
+    });
+    expect(invalidRes.report.passed).toBe(false);
+    expect(invalidRes.report.verdict).toBe('FAIL');
+    expect(invalidRes.report.steps[0]).toMatchObject({ passed: false, verdict: 'FAIL', actualStatus: 'invalid_target' });
+
+    // 2. 真实本机关闭端口 (ECONNREFUSED) 期望关闭 -> 必为 PASS
+    const closedRes = await autoReal.runSuite({
+      name: '真实关闭端口验收',
+      repeat: 1,
+      steps: [{ name: '关闭端口验证', type: 'port', target: '127.0.0.1', port: closedPort, expectOpen: false }]
+    });
+    expect(closedRes.report.passed).toBe(true);
+    expect(closedRes.report.verdict).toBe('PASS');
+    expect(closedRes.report.steps[0]).toMatchObject({ passed: true, verdict: 'PASS', actualStatus: 'closed' });
+
+    // 3. 真实本机开放端口期望关闭 -> 必为 FAIL
+    const openRes = await autoReal.runSuite({
+      name: '开放端口误检关闭',
+      repeat: 1,
+      steps: [{ name: '开放端口非关闭', type: 'port', target: '127.0.0.1', port: openPort, expectOpen: false }]
+    });
+    expect(openRes.report.passed).toBe(false);
+    expect(openRes.report.steps[0]).toMatchObject({ passed: false, verdict: 'FAIL', actualStatus: 'open' });
+
+    // 4. 超时 / 过滤 / DNS 失败期望关闭 -> 必为 UNKNOWN（passed=false），绝不假 PASS
+    const mockStatuses = ['timeout', 'filtered', 'dns_error'];
+    let idx = 0;
+    const autoMock = createAutomationModule({
+      safeSend: () => {},
+      pingModule: {},
+      diagnosticsModule: {
+        probeTcpPortOnce: async () => ({ port: 80, service: 'HTTP', status: mockStatuses[idx++], latencyMs: null })
+      },
+      throughputModule: {},
+      storage,
+      registerTask: rt.registerTask
+    });
+    const unkRes = await autoMock.runSuite({
+      name: '不确定网络状态关闭验收',
+      repeat: 1,
+      steps: [
+        { name: '超时端口', type: 'port', target: '198.51.100.1', port: 80, expectOpen: false },
+        { name: '过滤端口', type: 'port', target: '198.51.100.2', port: 80, expectOpen: false },
+        { name: 'DNS失败', type: 'port', target: 'nonexistent.invalid', port: 80, expectOpen: false }
+      ]
+    });
+    expect(unkRes.report.passed).toBe(false);
+    expect(unkRes.report.verdict).toBe('FAIL');
+    expect(unkRes.report.steps.every(s => s.passed === false && s.verdict === 'UNKNOWN' && s.status === 'unknown')).toBe(true);
+
+    autoReal.cleanup();
+    autoMock.cleanup();
+    realDiag.cleanup();
+    await new Promise(r => openSrv.close(r));
+  }, 15000);
+
+  test('P1-3 「全部停止」可完整取消分层诊断：中止网关 Ping 后不再执行目标 Ping 与 TCP 探测，返回 CANCELLED', async () => {
+    const rt = createRuntime({ app: { isPackaged: false }, mainWindowRef: { current: null } });
+    const diag = createDiagnosticsModule({
+      safeSend: () => {},
+      decodeOutput: b => b.toString('utf8'),
+      runWithConcurrency: rt.runWithConcurrency,
+      registerTask: rt.registerTask
+    });
+
+    const pingCalls = [];
+    const mockSystem = {
+      getInterfaces: () => [{ name: 'eth0', ip: '192.168.1.10' }],
+      getRoutingTable: async () => ({ defaultGateway: { gateway: '192.168.1.1', iface: 'eth0' }, routes: [] })
+    };
+    const mockPing = {
+      probeOnce: (target, _size, _bind, _timeout, opts = {}) => new Promise((resolve) => {
+        pingCalls.push(target);
+        const signal = opts && opts.signal;
+        if (signal && signal.aborted) {
+          return resolve({ ok: false, status: 'cancelled', rtt: null, error: '已取消' });
+        }
+        const timer = setTimeout(() => {
+          resolve({ ok: true, status: 'ok', rtt: 2.0, error: null });
+        }, 400);
+        if (signal) {
+          signal.addEventListener('abort', () => {
+            clearTimeout(timer);
+            resolve({ ok: false, status: 'cancelled', rtt: null, error: '已取消' });
+          }, { once: true });
+        }
+      })
+    };
+
+    const t0 = Date.now();
+    const diagPromise = diag.runLayeredDiagnosis(
+      { target: '127.0.0.1', port: 443 },
+      { systemModule: mockSystem, pingModule: mockPing }
+    );
+
+    await new Promise(r => setTimeout(r, 80));
+    rt.cancelAllTasks();
+    const res = await diagPromise;
+    const elapsed = Date.now() - t0;
+
+    diag.cleanup();
+
+    expect(elapsed).toBeLessThan(350);
+    expect(res.ok).toBe(false);
+    expect(res.cancelled).toBe(true);
+    expect(res.status).toBe('cancelled');
+    expect(res.verdict).toBe('CANCELLED');
+    expect(res.passed).toBe(false);
+    // 取消发生在网关 Ping 阶段，绝不能继续执行目标主机 Ping 或 TCP 端口探测
+    expect(pingCalls).toEqual(['192.168.1.1']);
+    expect(res.steps.some(s => s.layer.includes('目标主机 ICMP') || s.layer.includes('目标 TCP 端口'))).toBe(false);
+  }, 10000);
+
+  test('P2 HTTP 无限 302 循环重定向超过 5 跳必须返回 ok=false 且 code=REDIRECT_LIMIT；恰好 5 跳抵达 200 仍正常通过', async () => {
+    const loopSrv = http.createServer((req, res) => {
+      if (req.url.startsWith('/loop')) {
+        res.writeHead(302, { Location: '/loop' });
+        return res.end();
+      }
+      const m = req.url.match(/^\/step\/(\d+)$/);
+      if (m) {
+        const n = parseInt(m[1], 10);
+        if (n < 5) {
+          res.writeHead(302, { Location: `/step/${n + 1}` });
+          return res.end();
+        }
+        res.writeHead(200, { 'Content-Type': 'text/plain' });
+        return res.end('reached-after-5-hops');
+      }
+      res.writeHead(404);
+      res.end();
+    });
+    await new Promise(r => loopSrv.listen(0, '127.0.0.1', r));
+    const port = loopSrv.address().port;
+
+    const rt = createRuntime({ app: { isPackaged: false }, mainWindowRef: { current: null } });
+    const diag = createDiagnosticsModule({
+      safeSend: () => {},
+      decodeOutput: b => b.toString('utf8'),
+      runWithConcurrency: rt.runWithConcurrency,
+      registerTask: rt.registerTask
+    });
+
+    // 1. 无限 302 循环：第 5 次跳转后仍是 302 -> 明确返回 REDIRECT_LIMIT
+    const loopRes = await diag.httpCheck({ url: `http://127.0.0.1:${port}/loop`, followRedirects: true });
+    expect(loopRes.ok).toBe(false);
+    expect(loopRes.code).toBe('REDIRECT_LIMIT');
+    expect(loopRes.redirects).toHaveLength(5);
+    expect(String(loopRes.error || '')).toContain('REDIRECT_LIMIT');
+
+    // 2. 合法 5 跳（0->1->2->3->4->5 返回 200）：应正常成功
+    const okFiveRes = await diag.httpCheck({ url: `http://127.0.0.1:${port}/step/0`, followRedirects: true });
+    expect(okFiveRes.ok).toBe(true);
+    expect(okFiveRes.statusCode).toBe(200);
+    expect(okFiveRes.redirects).toHaveLength(5);
+
+    diag.cleanup();
+    await new Promise(r => loopSrv.close(r));
+  }, 10000);
+});
+
+
 

@@ -259,9 +259,10 @@
                 return;
             }
             tbody.innerHTML = this.latestResults.map(r => {
-                const isCancelled = Boolean(r.cancelled || r.status === 'cancelled');
-                const badgeCls = isCancelled ? 'badge-timeout' : (r.passed ? 'badge-open' : 'badge-error');
-                const badgeTxt = isCancelled ? 'CANCELLED' : (r.passed ? 'PASS' : 'FAIL');
+                const isCancelled = Boolean(r.cancelled || r.status === 'cancelled' || r.verdict === 'CANCELLED');
+                const isUnknown = Boolean(r.status === 'unknown' || r.verdict === 'UNKNOWN');
+                const badgeCls = (isCancelled || isUnknown) ? 'badge-timeout' : (r.passed ? 'badge-open' : 'badge-error');
+                const badgeTxt = isCancelled ? 'CANCELLED' : (isUnknown ? 'UNKNOWN' : (r.passed ? 'PASS' : 'FAIL'));
                 return `
                 <tr>
                     <td>${escapeHtml(r.name)}${r.round > 1 ? ` <span class="vendor-muted">#${r.round}</span>` : ''}</td>
