@@ -588,7 +588,13 @@ describe('v1.6.0 P0 修复与 P1-P3 工具纯函数测试', () => {
     expect(p2.meta.sha256).toBeUndefined();
 
     const ackBuf = c.createTransferAck({ ok: true, fileName: 'check.bin', savedBytes: 1024, sha256: sha });
-    expect(c.parseTransferAck(ackBuf)).toEqual({ ok: true, fileName: 'check.bin', savedBytes: 1024, sha256: sha });
+    expect(c.parseTransferAck(ackBuf)).toEqual({
+      protocolVersion: c.TCP_PROTOCOL_VERSION,
+      ok: true,
+      fileName: 'check.bin',
+      savedBytes: 1024,
+      sha256: sha
+    });
     expect(c.parseTransferAck(Buffer.from('no-marker'))).toBeNull();
     expect(c.parseTransferAck(Buffer.alloc(0))).toBeNull();
   });
@@ -725,6 +731,114 @@ describe('v1.6.0 P0 修复与 P1-P3 工具纯函数测试', () => {
     expect(resUtf8.endian.ok).toBe(false);
     expect(resUtf8.endian.decoded.byteLength).toBe(9);
   });
+
+  test('v1.7.1 TCP 协议版本协商：v2 默认封装、v1 遗留兼容与非法版本拒绝', () => {
+    // 默认发出 v2
+    const v2Buf = c.createMetadata('demo.bin', 128);
+    const pV2 = c.createMetadataParser();
+    pV2.push(v2Buf);
+    expect(pV2.done).toBe(true);
+    expect(pV2.meta.protocolVersion).toBe(2);
+    expect(pV2.meta.legacyProtocol).toBe(false);
+
+    // 遗留 v1（无 protocolVersion 字段）兼容识别
+    const v1Buf = Buffer.concat([Buffer.from(JSON.stringify({ fileName: 'old.bin', fileSize: 16 }) + '\n'), c.MARKER]);
+    const pV1 = c.createMetadataParser();
+    pV1.push(v1Buf);
+    expect(pV1.done).toBe(true);
+    expect(pV1.meta.protocolVersion).toBe(1);
+    expect(pV1.meta.legacyProtocol).toBe(true);
+
+    // 更高版本（如 v99）正常解析出版本号，交由接收端明确返回 PROTOCOL_UNSUPPORTED
+    const v99Buf = Buffer.concat([Buffer.from(JSON.stringify({ fileName: 'future.bin', fileSize: 16, protocolVersion: 99 }) + '\n'), c.MARKER]);
+    const pV99 = c.createMetadataParser();
+    pV99.push(v99Buf);
+    expect(pV99.done).toBe(true);
+    expect(pV99.meta.protocolVersion).toBe(99);
+
+    // 非法版本号（<= 0）直接解析报错
+    const badVer = Buffer.concat([Buffer.from(JSON.stringify({ fileName: 'bad.bin', fileSize: 1, protocolVersion: 0 }) + '\n'), c.MARKER]);
+    const pBad = c.createMetadataParser();
+    expect(() => pBad.push(badVer)).toThrow(/无效协议版本/);
+  });
+
+  test('v1.7.1 prepareRedirectHeaders：同源保留鉴权、跨来源与 HTTPS 降级默认剥离并提示', () => {
+    const baseHeaders = {
+      Authorization: 'Bearer top-secret',
+      'Proxy-Authorization': 'Basic abc',
+      Cookie: 'sid=12345',
+      'X-Trace': 'ok',
+      Host: 'api.example.com',
+      'Content-Type': 'application/json'
+    };
+
+    // 1. 同源重定向：保留 Authorization & Cookie，移除旧 Host
+    const same = c.prepareRedirectHeaders(baseHeaders, 'https://api.example.com/a', 'https://api.example.com/b', 302, 'GET');
+    expect(same.crossOrigin).toBe(false);
+    expect(same.downgraded).toBe(false);
+    expect(same.headers.Authorization).toBe('Bearer top-secret');
+    expect(same.headers.Cookie).toBe('sid=12345');
+    expect(same.headers.Host).toBeUndefined();
+    expect(same.strippedHeaders).toHaveLength(0);
+    expect(same.warnings).toHaveLength(0);
+
+    // 2. 跨端口 / 跨来源重定向：自动移除 Authorization / Proxy-Authorization / Cookie 并产出警告
+    const cross = c.prepareRedirectHeaders(baseHeaders, 'http://127.0.0.1:8080/a', 'http://127.0.0.1:9090/b', 302, 'POST');
+    expect(cross.crossOrigin).toBe(true);
+    expect(cross.downgraded).toBe(false);
+    expect(cross.method).toBe('GET');
+    expect(cross.dropBody).toBe(true);
+    expect(cross.headers.Authorization).toBeUndefined();
+    expect(cross.headers['Proxy-Authorization']).toBeUndefined();
+    expect(cross.headers.Cookie).toBeUndefined();
+    expect(cross.headers['Content-Type']).toBeUndefined();
+    expect(cross.headers['X-Trace']).toBe('ok');
+    expect(cross.strippedHeaders).toEqual(expect.arrayContaining(['Authorization', 'Proxy-Authorization', 'Cookie']));
+    expect(cross.warnings.some(w => w.includes('跨来源重定向'))).toBe(true);
+
+    // 3. HTTPS -> HTTP 协议降级：移除敏感头并明确提示降级风险
+    const down = c.prepareRedirectHeaders(baseHeaders, 'https://secure.example.com/login', 'http://secure.example.com/next', 307, 'POST');
+    expect(down.downgraded).toBe(true);
+    expect(down.method).toBe('POST');
+    expect(down.dropBody).toBe(false);
+    expect(down.headers.Authorization).toBeUndefined();
+    expect(down.headers.Cookie).toBeUndefined();
+    expect(down.warnings.some(w => w.includes('HTTPS → HTTP'))).toBe(true);
+  });
+
+  test('v1.7.1 parseIperfConnectionLine & parseIperfLine：严格区分周期样本、官方最终汇总与 TX/RX 方向', () => {
+    expect(c.parseIperfConnectionLine('Server listening on TCP port 15223')).toEqual({ kind: 'listen', port: 15223 });
+    expect(c.parseIperfConnectionLine('[  1] local 127.0.0.1 port 34316 connected with 127.0.0.1 port 15221')).toEqual({
+      kind: 'connected', streamId: '1', localIp: '127.0.0.1', localPort: 34316, peerIp: '127.0.0.1', peerPort: 15221
+    });
+
+    const ctx = {
+      txStreamIds: new Set(['1']),
+      rxStreamIds: new Set(['2']),
+      intervalSec: 1,
+      seenNonZeroInterval: false,
+      inServerReport: false
+    };
+
+    // 第 1 秒 TX 周期样本
+    const p1 = c.parseIperfLine('[  1] 0.00-1.00 sec  12.5 MBytes  105 Mbits/sec', ctx);
+    expect(p1).toMatchObject({ streamId: '1', direction: 'tx', isInterval: true, isFinalSummary: false, speed: 105 });
+
+    // 第 2 秒 RX 周期样本
+    const p2 = c.parseIperfLine('[  2] 1.00-2.00 sec  10.0 MBytes  84.0 Mbits/sec', ctx);
+    expect(p2).toMatchObject({ streamId: '2', direction: 'rx', isInterval: true, isFinalSummary: false, speed: 84 });
+
+    // 最终总汇总行（0.00-2.01 sec）：必须判定为 isFinalSummary=true，isInterval=false
+    const summaryTx = c.parseIperfLine('[  1] 0.00-2.01 sec  25.0 MBytes  104 Mbits/sec', { ...ctx, seenNonZeroInterval: true });
+    expect(summaryTx).toMatchObject({ streamId: '1', direction: 'tx', isInterval: false, isFinalSummary: true, speed: 104 });
+
+    // UDP Server Report 标题与随后 RX 汇总行
+    const hdr = c.parseIperfLine('[  1] Server Report:', ctx);
+    expect(hdr.isServerReportHeader).toBe(true);
+    const udpSrv = c.parseIperfLine('[  1] 0.00-2.00 sec  2.50 MBytes  10.5 Mbits/sec   0.042 ms 0/1786 (0%)', { ...ctx, inServerReport: true });
+    expect(udpSrv).toMatchObject({ direction: 'rx', isFinalSummary: true, isInterval: false, lossPct: 0 });
+  });
 });
+
 
 

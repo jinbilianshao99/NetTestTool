@@ -1,5 +1,23 @@
 # 更新日志 (Changelog)
 
+## v1.7.1 (2026-12-30)
+
+### 稳定性与安全缺陷修复（三轮复审全部关闭）
+- **P0-1 文件落盘 I/O 故障保护 (`lib/main/transfer.js`)**：拆解模糊的 `finished` 状态机为 `terminal / committing / ioFailed / streamFinished`，将原子 `rename` 与成功 ACK 严格延后至写流 `finish + close` 且无任何 I/O 错误、磁盘 `.part` 实际字节数等于元数据声明大小之后；任何刷盘失败（如 `ENOSPC` 磁盘满、`EACCES` 权限不足）均立即中止提交、清理 `.part`、返回错误 ACK 并完整保留原有目标文件。同步修复 `killProcessGracefully` 与 `killChildWithFallback` 的 `SIGKILL` 回退条件（改为检查 `exitCode === null && signalCode === null`）。
+- **P0-2 自动化取消与立即重启隔离 (`lib/main/automation.js` / `lib/main/storage.js` / `lib/core.js`)**：为每次方案运行分配独立 `runId`、`AbortController` 与取消态，透传 `AbortSignal` 至全部底层步骤（Ping / 端口 / DNS / HTTP / iPerf）；被取消的运行强制落盘为 `CANCELLED`（`passed: false`），`PASS` 严格要求 100% 计划轮次与步骤全部完成且通过；旧运行终态与滞后事件不再覆盖或干扰立即启动的新运行；历史持久化与 HTML 报告完整保留并渲染 `CANCELLED` 状态。
+- **P0-3 HTTP 跨来源重定向鉴权保护 (`lib/core.js` / `lib/main/diagnostics.js`)**：新增 `prepareRedirectHeaders()`，跨来源（origin 变化）或 HTTPS → HTTP 协议降级重定向时默认剥离 `Authorization`、`Proxy-Authorization`、`Cookie`、`Cookie2` 与旧 `Host`，遵循 RFC 9110 处理 301/302/303 方法转换并丢弃请求体，并在 HTTP 调试界面通过醒目横幅与重定向明细标出降级及脱敏详情。
+- **P1-1 HTTP 超过 2 MiB 响应体不悬挂 (`lib/main/diagnostics.js`)**：响应读取达到 2 MiB 上限时先结算截断结果（含 `bodyLimitExceeded` 与提示说明）再销毁响应/请求流，统一收口 `end / close / aborted / error / timeout / abort` 全部终态路径，彻底消除 Promise 悬挂。
+- **P1-2 「全部停止」覆盖后台无界面任务 (`lib/main/runtime.js` / `lib/main/throughput.js` / `main.js`)**：在 `runtime.js` 引入全局任务注册表（`registerTask` / `cancelAllTasks`），将所有后台子进程与异步任务（含 `emitUi: false` 的自动化 iPerf）统一纳入清理范围，并彻底隔离后台 headless 测速输出不泄漏至主界面指标。
+
+### 测量口径、协议协商与前端工程化
+- **TCP 传输协议版本协商 (v2)**：元数据与 ACK 新增 `protocolVersion: 2`，向后兼容旧版 `v1` 客户端，遇到不支持的更高版本直接返回 `PROTOCOL_UNSUPPORTED` 明确报错。
+- **iPerf 2 测量口径修正**：通过 `parseIperfConnectionLine()` 与增强版 `parseIperfLine()` 严格区分每秒周期样本与官方最终汇总、以及 `TX`（发送）/ `RX`（接收）/ `[SUM]` 并行流方向，不再把汇总行与周期样本或双向流混合平均。
+- **TCP 调试计数口径明确**：区分 TCP 字节流 `发 N 次 / 收 M 块`（附工具提示说明底层接收块不等于应用层协议报文数）与 UDP 数据报 `N 包 / M 包`。
+- **渲染进程前端模块化拆分**：将原 `renderer.js` 与 `renderer-pro.js` 按职责拆分为 `renderer/` 下 11 个独立模块（`core / network-info / ping / scan / throughput / transfer / diagnostics / devices-stability / socket-packet / automation-palette / bootstrap`），保留轻量零打包 Electron 架构，并为所有异步模块补齐 `runId` 隔离与生命周期状态。
+- **全量故障注入回归矩阵**：`tests/core.test.js` 与 `tests/main-modules.test.js` 扩展至 102 项通过用例，实测覆盖 `ENOSPC` 最终刷盘、`EACCES` 权限不足、接收确认超时、中途取消、v1/v99 协议协商、自动化取消秒重启、跨来源 302 脱敏、3 MiB 响应截断、后台 iPerf 统一终止及 TCP chunk / UDP datagram 统计。
+
+---
+
 ## v1.7.0 (2026-12-29)
 
 ### 性能优化

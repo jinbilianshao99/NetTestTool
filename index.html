@@ -22,7 +22,7 @@
                 <div class="brand-info">
                     <span class="logo-text">NetTestTool Pro</span>
                     <div class="version">
-                        <span id="app-version">v1.7.0</span>
+                        <span id="app-version">v1.7.1</span>
                         <span class="badge badge-hruft">HRUFT</span>
                     </div>
                 </div>
@@ -1153,8 +1153,8 @@
                     <div class="table-title-group">
                         <span>实时收发记录</span>
                         <span id="sock-status-badge" class="badge badge-neutral">未连接</span>
-                        <span class="mono" style="font-size:12px;color:var(--accent)" id="sock-tx-stat">TX: 0 B (0)</span>
-                        <span class="mono" style="font-size:12px;color:var(--success)" id="sock-rx-stat">RX: 0 B (0)</span>
+                        <span class="mono" style="font-size:12px;color:var(--accent)" id="sock-tx-stat" title="TCP 为发送写入次数；UDP 为数据报个数">TX: 0 B (发 0 次)</span>
+                        <span class="mono" style="font-size:12px;color:var(--success)" id="sock-rx-stat" title="TCP 属于字节流，统计为底层接收块 (chunk) 数，而非应用层协议报文数；UDP 为数据报个数">RX: 0 B (收 0 块)</span>
                     </div>
                     <div class="console-actions">
                         <select id="sock-view-format" class="filter-select" onchange="SocketDebugModule.rerenderLog()">
@@ -1438,6 +1438,7 @@
                 </div>
 
                 <div id="http-result-area" style="display:none">
+                    <div id="http-security-banner" class="env-banner warn" style="display:none"></div>
                     <div class="kpi-strip kpi-strip-4">
                         <div class="kpi-card">
                             <span class="kpi-label">HTTP 状态</span>
@@ -1763,7 +1764,16 @@
 </div>
 
 <div id="toast-container" aria-live="polite"></div>
-<script src="./renderer.js"></script>
-<script src="./renderer-pro.js"></script>
+<script src="./renderer/core.js"></script>
+<script src="./renderer/network-info.js"></script>
+<script src="./renderer/ping.js"></script>
+<script src="./renderer/scan.js"></script>
+<script src="./renderer/throughput.js"></script>
+<script src="./renderer/transfer.js"></script>
+<script src="./renderer/diagnostics.js"></script>
+<script src="./renderer/devices-stability.js"></script>
+<script src="./renderer/socket-packet.js"></script>
+<script src="./renderer/automation-palette.js"></script>
+<script src="./renderer/bootstrap.js"></script>
 </body>
 </html>

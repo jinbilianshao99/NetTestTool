@@ -671,3 +671,446 @@ describe('v1.6.0 P1-P3 模块集成测试 (Storage / Socket 调试 / HTTP POST /
   }, 15000);
 });
 
+describe('v1.7.1 三轮复审 P0/P1 修复与故障注入回归矩阵', () => {
+  const http = require('http');
+  const { Writable } = require('stream');
+  const { createStorageModule } = require('../lib/main/storage');
+  const { createDiagnosticsModule } = require('../lib/main/diagnostics');
+  const { createAutomationModule } = require('../lib/main/automation');
+  const { createThroughputModule } = require('../lib/main/throughput');
+  const { createSocketDebugModule } = require('../lib/main/socket-debug');
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ntt-v171-'));
+  afterAll(() => {
+    try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch (_) {}
+  });
+
+  function createFaultyTransfer(extraCtx = {}) {
+    const events = [];
+    const storage = createStorageModule({ dataDir: path.join(tmpDir, `st-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`) });
+    const ctx = {
+      isWin: false,
+      safeSend: (ch, data) => events.push({ ch, data }),
+      decodeOutput: (buf) => buf.toString('utf8'),
+      getHruftPath: () => ({ path: path.resolve(__dirname, '..', 'bin', 'linux', 'hruft'), command: 'hruft' }),
+      storage,
+      ...extraCtx
+    };
+    return { mod: createTransferModule(ctx), events, storage };
+  }
+
+  test('P0-1 故障注入：最后一批刷盘发生 ENOSPC（磁盘满）绝不报告成功 ACK，也不覆盖原有文件', async () => {
+    const saveDir = path.join(tmpDir, 'p0-1-enospc');
+    fs.mkdirSync(saveDir, { recursive: true });
+    const existingPath = path.join(saveDir, 'important.bin');
+    const originalContent = Buffer.from('ORIGINAL-SAFE-CONTENT-DO-NOT-CORRUPT');
+    fs.writeFileSync(existingPath, originalContent);
+
+    const srcPath = path.join(tmpDir, 'important.bin');
+    fs.writeFileSync(srcPath, Buffer.from('0123456789ABCDEF')); // 16 字节
+
+    // 注入故障写流：只向 .part 写入 1 字节，在最后刷盘 _final 时抛出 ENOSPC
+    const createWriteStream = (targetPartPath) => {
+      let wroteOneByte = false;
+      return new Writable({
+        write(chunk, _enc, cb) {
+          if (!wroteOneByte && chunk.length > 0) {
+            fs.writeFileSync(targetPartPath, chunk.subarray(0, 1));
+            wroteOneByte = true;
+          }
+          cb();
+        },
+        final(cb) {
+          const err = Object.assign(new Error('ENOSPC: no space left on device, write'), { code: 'ENOSPC' });
+          cb(err);
+        }
+      });
+    };
+
+    const port = 45401;
+    const { mod, events } = createFaultyTransfer({ createWriteStream });
+    await mod.startServer({ port, savePath: saveDir, protocol: 'tcp', conflictPolicy: 'overwrite' });
+
+    const ok = await mod.sendTcp('127.0.0.1', port, srcPath);
+    await new Promise(r => setTimeout(r, 120));
+    mod.cleanup();
+
+    // 发送端与接收端均必须判定失败，绝不能误报完成
+    expect(ok).toBe(false);
+    expect(events.some(e => e.ch === 'file-transfer-complete')).toBe(false);
+    expect(events.some(e => e.ch === 'file-send-complete')).toBe(false);
+    expect(events.some(e => e.ch === 'file-transfer-error' && e.data.code === 'ENOSPC')).toBe(true);
+    expect(events.some(e => e.ch === 'file-send-error')).toBe(true);
+    // 原文件必须字节级完好无损，.part 临时文件必须被清理
+    expect(fs.readFileSync(existingPath).equals(originalContent)).toBe(true);
+    expect(fs.readdirSync(saveDir).filter(f => f.endsWith('.part'))).toHaveLength(0);
+  }, 10000);
+
+  test('P0-1 故障注入：写盘权限不足 (EACCES) 干净失败并保留原文件', async () => {
+    const saveDir = path.join(tmpDir, 'p0-1-eacces');
+    fs.mkdirSync(saveDir, { recursive: true });
+    const existingPath = path.join(saveDir, 'locked.bin');
+    const originalContent = Buffer.from('KEEP-LOCKED-ORIGINAL');
+    fs.writeFileSync(existingPath, originalContent);
+
+    const srcPath = path.join(tmpDir, 'locked.bin');
+    fs.writeFileSync(srcPath, Buffer.from('new-payload-data'));
+
+    const createWriteStream = () => new Writable({
+      write(_chunk, _enc, cb) {
+        cb(Object.assign(new Error('EACCES: permission denied'), { code: 'EACCES' }));
+      }
+    });
+
+    const port = 45402;
+    const { mod, events } = createFaultyTransfer({ createWriteStream });
+    await mod.startServer({ port, savePath: saveDir, protocol: 'tcp', conflictPolicy: 'overwrite' });
+
+    const ok = await mod.sendTcp('127.0.0.1', port, srcPath);
+    await new Promise(r => setTimeout(r, 100));
+    mod.cleanup();
+
+    expect(ok).toBe(false);
+    expect(events.some(e => e.ch === 'file-transfer-complete')).toBe(false);
+    expect(events.some(e => e.ch === 'file-transfer-error' && e.data.code === 'EACCES')).toBe(true);
+    expect(fs.readFileSync(existingPath).equals(originalContent)).toBe(true);
+    expect(fs.readdirSync(saveDir).filter(f => f.endsWith('.part'))).toHaveLength(0);
+  }, 10000);
+
+  test('P0-1 故障注入：接收确认超时 (CONFIRM_TIMEOUT) 与中途主动取消均保留原文件并清理 .part', async () => {
+    const saveDir = path.join(tmpDir, 'p0-1-confirm-timeout');
+    fs.mkdirSync(saveDir, { recursive: true });
+    const existingPath = path.join(saveDir, 'need-confirm.bin');
+    fs.writeFileSync(existingPath, 'keep-before-confirm');
+
+    const srcPath = path.join(tmpDir, 'need-confirm.bin');
+    fs.writeFileSync(srcPath, 'incoming-unconfirmed');
+
+    const port = 45403;
+    const { mod, events } = createFaultyTransfer();
+    // 开启接收确认且设置 120ms 超时，但不调用 respondConfirm
+    await mod.startServer({
+      port, savePath: saveDir, protocol: 'tcp',
+      conflictPolicy: 'overwrite', requireConfirm: true, confirmTimeoutMs: 120
+    });
+
+    const ok = await mod.sendTcp('127.0.0.1', port, srcPath);
+    await new Promise(r => setTimeout(r, 120));
+    mod.cleanup();
+
+    expect(ok).toBe(false);
+    expect(events.some(e => e.ch === 'file-receive-confirm-request')).toBe(true);
+    expect(events.some(e => e.ch === 'file-transfer-error' && e.data.code === 'CONFIRM_TIMEOUT')).toBe(true);
+    expect(events.some(e => e.ch === 'file-transfer-complete')).toBe(false);
+    expect(fs.readFileSync(existingPath, 'utf8')).toBe('keep-before-confirm');
+    expect(fs.readdirSync(saveDir).filter(f => f.endsWith('.part'))).toHaveLength(0);
+
+    // 额外验证中途取消：对端故意挂起不发 ACK 时 cancelHruft() 立即中止并返回 false
+    const stallSockets = new Set();
+    const stallServer = net.createServer((s) => {
+      stallSockets.add(s);
+      s.on('close', () => stallSockets.delete(s));
+    });
+    await new Promise(r => stallServer.listen(0, '127.0.0.1', r));
+    const stallPort = stallServer.address().port;
+    const { mod: cancelMod } = createFaultyTransfer();
+    const cancelSendPromise = cancelMod.sendTcp('127.0.0.1', stallPort, srcPath);
+    setTimeout(() => cancelMod.cancelHruft(), 120);
+    const cancelOk = await cancelSendPromise;
+    cancelMod.cleanup();
+    stallSockets.forEach(s => s.destroy());
+    await new Promise(r => stallServer.close(r));
+    expect(cancelOk).toBe(false);
+  }, 10000);
+
+  test('TCP 协议版本协商：兼容旧版 v1 元数据并拒绝不兼容的更高版本 v99', async () => {
+    const saveDir = path.join(tmpDir, 'p0-proto-neg');
+    fs.mkdirSync(saveDir, { recursive: true });
+    const port = 45404;
+    const { mod } = createFaultyTransfer();
+    await mod.startServer({ port, savePath: saveDir, protocol: 'tcp' });
+
+    const rawExchange = (metaObj, payloadBuf) => new Promise((resolve) => {
+      const ackChunks = [];
+      const sock = net.connect(port, '127.0.0.1', () => {
+        sock.write(Buffer.concat([Buffer.from(JSON.stringify(metaObj) + '\n'), core.MARKER]));
+        if (payloadBuf && payloadBuf.length) sock.write(payloadBuf);
+        sock.end();
+      });
+      sock.on('data', d => ackChunks.push(d));
+      sock.on('close', () => resolve(core.parseTransferAck(Buffer.concat(ackChunks))));
+    });
+
+    // 1. 遗留 v1（无 protocolVersion 字段）正常兼容接收
+    const payload = Buffer.from('legacy-v1-ok');
+    const ackV1 = await rawExchange({ fileName: 'v1.txt', fileSize: payload.length }, payload);
+    expect(ackV1).toMatchObject({ ok: true, protocolVersion: 2, negotiatedVersion: 1, savedBytes: payload.length });
+    expect(fs.readFileSync(path.join(saveDir, 'v1.txt')).equals(payload)).toBe(true);
+
+    // 2. 不兼容的高版本 v99 必须被明确拒绝且不落盘
+    const ackV99 = await rawExchange({ fileName: 'future.bin', fileSize: 4, protocolVersion: 99 }, Buffer.from('1234'));
+    expect(ackV99).toMatchObject({ ok: false, code: 'PROTOCOL_UNSUPPORTED', protocolVersion: 2 });
+    expect(fs.existsSync(path.join(saveDir, 'future.bin'))).toBe(false);
+
+    mod.cleanup();
+  }, 10000);
+
+  test('P0-2 自动化取消后立即重启：旧方案必为 CANCELLED（绝不误报 PASS），且旧事件绝不污染新运行', async () => {
+    const events = [];
+    const rt = createRuntime({ app: { isPackaged: false }, mainWindowRef: { current: null } });
+    const storage = createStorageModule({ dataDir: path.join(tmpDir, 'auto-p02-store') });
+
+    // 可控延迟的模拟 Ping：支持 AbortSignal，每步耗时 250ms
+    const mockPing = {
+      probeOnce: (_target, _size, _bindAddr, _timeout, opts = {}) => new Promise((resolve) => {
+        const signal = opts && opts.signal;
+        if (signal && signal.aborted) {
+          return resolve({ ok: false, status: 'cancelled', rtt: null, error: '已取消' });
+        }
+        const timer = setTimeout(() => {
+          resolve({ ok: true, status: 'ok', rtt: 1.5, error: null });
+        }, 250);
+        if (signal) {
+          signal.addEventListener('abort', () => {
+            clearTimeout(timer);
+            resolve({ ok: false, status: 'cancelled', rtt: null, error: '已取消' });
+          }, { once: true });
+        }
+      })
+    };
+
+    const auto = createAutomationModule({
+      safeSend: (ch, data) => events.push({ ch, data }),
+      pingModule: mockPing,
+      diagnosticsModule: {},
+      throughputModule: {},
+      storage,
+      registerTask: rt.registerTask
+    });
+
+    const suite = {
+      name: '两步可控验收',
+      repeat: 1,
+      steps: [
+        { name: '步骤1', type: 'ping', target: '127.0.0.1', count: 1, maxAvgMs: 50, maxLossPct: 0 },
+        { name: '步骤2', type: 'ping', target: '127.0.0.1', count: 1, maxAvgMs: 50, maxLossPct: 0 }
+      ]
+    };
+
+    // 启动运行 A，在步骤 1 执行中立刻停止并马上启动运行 B
+    const runAPromise = auto.runSuite(suite);
+    await new Promise(r => setTimeout(r, 80));
+    auto.stop();
+    const runBPromise = auto.runSuite(suite);
+
+    const [resA, resB] = await Promise.all([runAPromise, runBPromise]);
+    auto.cleanup();
+
+    // 旧运行 A 必须明确是 CANCELLED，绝不允许报 PASS
+    expect(resA.ok).toBe(false);
+    expect(resA.cancelled).toBe(true);
+    expect(resA.status).toBe('cancelled');
+    expect(resA.report.passed).toBe(false);
+    expect(resA.report.verdict).toBe('CANCELLED');
+    expect(resA.report.status).toBe('cancelled');
+    expect(resA.runId).toBeTruthy();
+
+    // 新运行 B 必须完整跑完 2/2 步并 PASS，且 runId 与 A 隔离
+    expect(resB.ok).toBe(true);
+    expect(resB.cancelled).toBe(false);
+    expect(resB.report.passed).toBe(true);
+    expect(resB.report.verdict).toBe('PASS');
+    expect(resB.report.steps).toHaveLength(2);
+    expect(resB.runId).not.toBe(resA.runId);
+
+    // 验证事件时间线：一旦 runB 发出首条事件后，绝不能再出现 runA 的滞后事件
+    const firstBIdx = events.findIndex(e => e.data && e.data.runId === resB.runId);
+    expect(firstBIdx).toBeGreaterThanOrEqual(0);
+    const lateAEvents = events.slice(firstBIdx).filter(e => e.data && e.data.runId === resA.runId);
+    expect(lateAEvents).toHaveLength(0);
+  }, 10000);
+
+  test('P0-3 HTTP 跨来源自动重定向默认移除 Authorization 与 Cookie 并返回安全提示', async () => {
+    let targetReceivedHeaders = null;
+    const srvB = http.createServer((req, res) => {
+      targetReceivedHeaders = { ...req.headers };
+      res.writeHead(200, { 'Content-Type': 'text/plain' });
+      res.end('reached-B');
+    });
+    await new Promise(r => srvB.listen(0, '127.0.0.1', r));
+    const portB = srvB.address().port;
+
+    const srvA = http.createServer((_req, res) => {
+      res.writeHead(302, { Location: `http://127.0.0.1:${portB}/dest` });
+      res.end();
+    });
+    await new Promise(r => srvA.listen(0, '127.0.0.1', r));
+    const portA = srvA.address().port;
+
+    const rt = createRuntime({ app: { isPackaged: false }, mainWindowRef: { current: null } });
+    const diag = createDiagnosticsModule({
+      safeSend: () => {},
+      decodeOutput: b => b.toString('utf8'),
+      runWithConcurrency: rt.runWithConcurrency,
+      registerTask: rt.registerTask
+    });
+
+    const res = await diag.httpCheck({
+      url: `http://127.0.0.1:${portA}/start`,
+      headers: 'Authorization: Bearer secret-jwt\nCookie: session=xyz\nX-Client: nettest',
+      followRedirects: true
+    });
+
+    diag.cleanup();
+    await new Promise(r => srvA.close(r));
+    await new Promise(r => srvB.close(r));
+
+    expect(res.ok).toBe(true);
+    expect(res.statusCode).toBe(200);
+    expect(res.redirects).toHaveLength(1);
+    expect(res.redirects[0].crossOrigin).toBe(true);
+    expect(res.redirects[0].strippedHeaders).toEqual(expect.arrayContaining(['Authorization', 'Cookie']));
+    expect(res.securityWarnings.some(w => w.includes('Authorization') && w.includes('Cookie'))).toBe(true);
+    // 目标服务 B 绝不能收到原始 Authorization 或 Cookie
+    expect(targetReceivedHeaders.authorization).toBeUndefined();
+    expect(targetReceivedHeaders.cookie).toBeUndefined();
+    expect(targetReceivedHeaders['x-client']).toBe('nettest');
+  }, 10000);
+
+  test('P1-1 HTTP 响应体超过 2 MiB 时立即结算截断结果，绝不悬挂 Promise', async () => {
+    const bigSockets = new Set();
+    const bigSrv = http.createServer((_req, res) => {
+      res.writeHead(200, { 'Content-Type': 'text/plain' });
+      // 流式写入 3 MiB 数据
+      const chunk = Buffer.alloc(64 * 1024, 0x41);
+      let written = 0;
+      const pump = () => {
+        while (written < 3 * 1024 * 1024 && !res.destroyed) {
+          written += chunk.length;
+          if (!res.write(chunk)) {
+            res.once('drain', pump);
+            return;
+          }
+        }
+        if (!res.destroyed) res.end();
+      };
+      pump();
+    });
+    bigSrv.on('connection', (s) => {
+      bigSockets.add(s);
+      s.on('close', () => bigSockets.delete(s));
+    });
+    await new Promise(r => bigSrv.listen(0, '127.0.0.1', r));
+    const bigPort = bigSrv.address().port;
+
+    const rt = createRuntime({ app: { isPackaged: false }, mainWindowRef: { current: null } });
+    const diag = createDiagnosticsModule({
+      safeSend: () => {},
+      decodeOutput: b => b.toString('utf8'),
+      runWithConcurrency: rt.runWithConcurrency,
+      registerTask: rt.registerTask
+    });
+
+    const t0 = Date.now();
+    const res = await diag.httpCheck({
+      url: `http://127.0.0.1:${bigPort}/big`,
+      timeout: 500
+    });
+    const elapsed = Date.now() - t0;
+
+    diag.cleanup();
+    bigSockets.forEach(s => s.destroy());
+    await new Promise(r => bigSrv.close(r));
+
+    expect(elapsed).toBeLessThan(1500);
+    expect(res.ok).toBe(true);
+    expect(res.bodyLimitExceeded).toBe(true);
+    expect(res.bodyTruncated).toBe(true);
+    expect(res.bodyPreview.length).toBeLessThanOrEqual(65536);
+    expect(String(res.bodyTruncateReason || '')).toContain('2 MiB');
+  }, 10000);
+
+  const linuxIperf = path.resolve(__dirname, '..', 'bin', 'linux', 'iperf2');
+  const iperfTest = (process.platform === 'linux' && fs.existsSync(linuxIperf)) ? test : test.skip;
+  iperfTest('P1-2 「全部停止」可立即终止后台自动化 (emitUi:false) iPerf，且正常压测正确区分样本与官方汇总', async () => {
+    const events = [];
+    const rt = createRuntime({ app: { isPackaged: false }, mainWindowRef: { current: null } });
+    const tp = createThroughputModule({
+      isWin: false,
+      safeSend: (ch, data) => events.push({ ch, data }),
+      decodeOutput: b => b.toString('utf8'),
+      getIperfPath: rt.getIperfPath,
+      registerTask: rt.registerTask
+    });
+
+    const port = 45410;
+    await tp.startServer({ port, protocol: 'tcp', version: 'iperf2', bindAddress: '127.0.0.1' });
+    await new Promise(r => setTimeout(r, 250));
+
+    // 1. P1-2 验证：启动 5 秒后台 headless iPerf (emitUi:false)，300ms 后触发统一清理 cancelAllTasks()
+    const t0 = Date.now();
+    const bgPromise = tp.runClientOnce({
+      ip: '127.0.0.1', port, protocol: 'tcp', duration: 5, version: 'iperf2'
+    }, { emitUi: false });
+
+    await new Promise(r => setTimeout(r, 300));
+    expect(tp.getActiveClientCount()).toBe(1);
+    rt.cancelAllTasks();
+    const bgRes = await bgPromise;
+    const stopElapsed = Date.now() - t0;
+
+    expect(bgRes.ok).toBe(false);
+    expect(bgRes.cancelled).toBe(true);
+    expect(stopElapsed).toBeLessThan(2000);
+    expect(tp.getActiveClientCount()).toBe(0);
+    // headless 运行不应向 UI 泄漏 tp-metrics
+    expect(events.filter(e => e.ch === 'tp-metrics')).toHaveLength(0);
+
+    // 2. 测量口径验证：2 秒真实回环压测，校验返回官方汇总口径而非混合平均
+    const okRes = await tp.runClientOnce({
+      ip: '127.0.0.1', port, protocol: 'tcp', duration: 2, version: 'iperf2'
+    }, { emitUi: false });
+
+    tp.cleanup();
+    await new Promise(r => setTimeout(r, 350));
+    expect(okRes.ok).toBe(true);
+    expect(okRes.avgMbps).toBeGreaterThan(0);
+    expect(okRes.peakMbps).toBeGreaterThan(0);
+    expect(['summary', 'intervals']).toContain(okRes.metricSource);
+  }, 20000);
+
+  test('Socket 调试区分 TCP 接收块数 (chunk) 与 UDP 数据报数 (datagram)', async () => {
+    const tcpEvents = [];
+    const srv = createSocketDebugModule({ safeSend: (ch, d) => tcpEvents.push({ ch, d }) });
+    const cli = createSocketDebugModule({ safeSend: () => {} });
+    const port = 45415;
+    await srv.start({ mode: 'tcp-server', port, localAddress: '127.0.0.1' });
+    await cli.start({ mode: 'tcp-client', host: '127.0.0.1', port });
+    await new Promise(r => setTimeout(r, 50));
+    await cli.send({ payload: 'PING', format: 'utf8' });
+    await new Promise(r => setTimeout(r, 50));
+    cli.cleanup();
+    srv.cleanup();
+
+    const tcpStat = [...tcpEvents].reverse().find(e => e.ch === 'sock:stats' && e.d.rxBytes > 0);
+    expect(tcpStat).toBeDefined();
+    expect(tcpStat.d.unitType).toBe('chunk');
+    expect(tcpStat.d.rxChunks).toBeGreaterThanOrEqual(1);
+
+    const udpEvents = [];
+    const udpRecv = createSocketDebugModule({ safeSend: (ch, d) => udpEvents.push({ ch, d }) });
+    const udpSend = createSocketDebugModule({ safeSend: () => {} });
+    const b1 = await udpRecv.start({ mode: 'udp', localAddress: '127.0.0.1', localPort: 0 });
+    await udpSend.start({ mode: 'udp', localAddress: '127.0.0.1', localPort: 0 });
+    await udpSend.send({ payload: 'UDP', format: 'utf8', udpHost: '127.0.0.1', udpPort: b1.boundPort });
+    await new Promise(r => setTimeout(r, 50));
+    udpSend.cleanup();
+    udpRecv.cleanup();
+
+    const udpStat = [...udpEvents].reverse().find(e => e.ch === 'sock:stats' && e.d.rxBytes > 0);
+    expect(udpStat).toBeDefined();
+    expect(udpStat.d.unitType).toBe('datagram');
+  }, 10000);
+});
+
+

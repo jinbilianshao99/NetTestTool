@@ -213,7 +213,8 @@ function setupAutoUpdater() {
 }
 
 function cleanupAll() {
-    for (const mod of [SystemInfoModule, FileTransferModule, ScanModule, PingModule, ThroughputModule, DiagnosticsModule, SocketDebugModule, AutomationModule]) {
+    try { rt.cancelAllTasks(); } catch (e) { console.warn('[Cleanup] 取消全局注册任务失败:', e.message); }
+    for (const mod of [AutomationModule, ThroughputModule, PingModule, ScanModule, DiagnosticsModule, FileTransferModule, SocketDebugModule, SystemInfoModule]) {
         try { mod.cleanup(); } catch (e) { console.warn('[Cleanup] 清理失败:', e.message); }
     }
 }
